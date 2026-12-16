@@ -1,0 +1,269 @@
+"""Testes sem rede: regras, ferramentas, leitura de webhooks e o fluxo do endpoint do widget."""
+import asyncio
+import json
+import os
+
+os.environ["DATABASE_URL"] = "sqlite:///./teste.db"
+if os.path.exists("teste.db"):
+    os.remove("teste.db")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import db, orquestrador  # noqa: E402
+from app.agente import ferramentas  # noqa: E402
+from app.dividas.repositorio import Divida  # noqa: E402
+from app.kommo.webhooks import ler_etapas, ler_mensagem  # noqa: E402
+from app.negociacao import regras  # noqa: E402
+
+db.criar_tabelas()
+DIV = Divida("CT-1", "teste", 1000, 1500, 95, "2026-09-01")
+
+
+def test_regras_limites():
+    assert regras.simular(DIV, 30, 1)["ok"] is False          # faixa 91-180 permite até 25%
+    r = regras.simular(DIV, 25, 10)
+    assert r["ok"] and r["valor_acordo"] == 1125.0
+    assert round(r["entrada"] + r["valor_parcela"] * 9, 1) == 1125.0
+    assert regras.simular(DIV, 0, 11)["ok"] is False
+    assert regras.simular(Divida("x", "", 100, 100, 95, ""), 0, 10)["erro"] == "parcela abaixo do mínimo"
+
+
+def _rodar(nome, entrada, ctx):
+    return json.loads(asyncio.run(ferramentas.executar(nome, entrada, ctx)))
+
+
+def test_ferramentas_exigem_identidade_e_proposta_valida():
+    with db.Sessao() as s:
+        conv = db.Conversa(lead_id=1, historico=[])
+        s.add(conv)
+        ctx = ferramentas.Contexto(1, conv)
+        assert _rodar("consultar_dividas", {}, ctx)["ok"] is False
+        assert _rodar("verificar_identidade", {"cpf": "000"}, ctx)["ok"] is False
+        assert _rodar("verificar_identidade", {"cpf": "123.456.789-09"}, ctx)["ok"] is True
+        assert _rodar("consultar_dividas", {}, ctx)["ok"] is True
+        sim = _rodar("simular_acordo", {"contrato": "CT-0001", "desconto_percentual": 10, "parcelas": 1}, ctx)
+        assert sim["ok"] and sim["valor_acordo"] == 1377.36
+        assert _rodar("fechar_acordo", {"proposta_id": "inventada"}, ctx)["ok"] is False
+        ac = _rodar("fechar_acordo", {"proposta_id": sim["proposta_id"]}, ctx)
+        assert ac["ok"] and ac["acordo_id"].startswith("AC-")
+        assert _rodar("fechar_acordo", {"proposta_id": sim["proposta_id"]}, ctx)["ok"] is False  # não reutiliza
+
+
+def test_api_de_simulacao_nao_inventa_valor(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "simulacao_provedor", "api")
+    monkeypatch.setattr(settings, "simulacao_api_url", "https://sistema.exemplo/simulacao")
+    with db.Sessao() as s:
+        conv = db.Conversa(lead_id=7, historico=[], identidade_verificada=True)
+        s.add(conv)
+        ctx = ferramentas.Contexto(7, conv)
+        consulta = _rodar("consultar_dividas", {}, ctx)
+        sim = _rodar("simular_acordo", {
+            "contrato": "CT-0001", "desconto_percentual": 25, "parcelas": 1,
+        }, ctx)
+    assert consulta["ok"] is False and "valor" not in consulta["erro"]
+    assert sim["ok"] is False and "proposta_id" not in sim and "valor_acordo" not in sim
+    assert "indisponível" in sim["erro"]
+
+
+def test_diretrizes_sao_chunks_do_banco():
+    from app.agente.prompt import montar_prompt
+    from app.diretrizes.consulta import consultar, fatiar, semear_se_vazio
+
+    semear_se_vazio()
+    assert semear_se_vazio() == 0  # não regrava por cima do que já está no banco
+
+    longo = ("Cobrança apenas em dia útil, com linguagem respeitosa. " * 30) + "\n\n" + (
+        "É vedado constranger o devedor perante terceiros. " * 30)
+    partes = fatiar(longo, tamanho=280, sobreposicao=40)
+    assert len(partes) >= 2
+    assert all(len(p) <= 280 for p in partes)
+
+    protesto = consultar("vocês vão protestar meu nome?")
+    texto = " ".join(c["texto"] for c in protesto["chunks"])
+    assert protesto["aviso"] is None
+    assert "protesto" in texto
+    assert "Código de Defesa do Consumidor" in texto
+
+    fora = consultar("qual a cor da lua em Marte")
+    texto_fora = " ".join(c["texto"] for c in fora["chunks"])
+    assert fora["aviso"]
+    assert "Marte" not in texto_fora
+
+    prompt = montar_prompt(consulta="meu advogado vai entrar em contato")
+    assert "[transbordo parte 1]" in prompt
+    assert "advogado" in prompt
+    assert "conhecimento próprio" in prompt
+
+
+def _silenciar_kommo(monkeypatch, janela=False):
+    chamadas = []
+
+    async def bot(lead_id, bot_id=None):
+        chamadas.append((lead_id, bot_id))
+
+    async def tags(lead_id):
+        return []
+
+    async def nota(lead_id, texto):
+        return None
+
+    async def consulta_janela(lead_id, desde):
+        return janela
+
+    monkeypatch.setattr(orquestrador.kommo, "iniciar_salesbot", bot)
+    monkeypatch.setattr(orquestrador.kommo, "tags_do_lead", tags)
+    monkeypatch.setattr(orquestrador.kommo, "nota", nota)
+    monkeypatch.setattr(orquestrador.kommo, "cliente_escreveu_na_janela", consulta_janela)
+    return chamadas
+
+
+def _lead(lead_id, ativo=True, entrada=False):
+    with db.Sessao() as s:
+        s.merge(db.LeadAtendido(
+            lead_id=lead_id, status_id=1, ativo=ativo,
+            ultima_entrada_em=db.agora() if entrada else None,
+        ))
+        s.commit()
+
+
+def test_disparo_janela_aberta_manda_primeira_mensagem(monkeypatch):
+    from app.diretrizes.consulta import garantir_codigos_ausentes, semear_se_vazio
+
+    from app.config import settings
+
+    semear_se_vazio()
+    garantir_codigos_ausentes()
+    chamadas = _silenciar_kommo(monkeypatch, janela=False)
+    enviados = []
+
+    async def chat(url, texto, acao="responder"):
+        enviados.append((url, texto, acao))
+
+    async def modelo(*_a, **_k):
+        raise AssertionError("a primeira mensagem não vem do modelo")
+
+    monkeypatch.setattr(orquestrador.kommo, "responder_no_chat", chat)
+    monkeypatch.setattr(orquestrador.agente, "responder", modelo)
+    _lead(80, entrada=True)
+    orquestrador._em_execucao.pop(80, None)
+
+    r = asyncio.run(orquestrador.iniciar_contato(80))
+    assert r["modo"] == "mensagem"
+    assert chamadas == [(80, settings.kommo_bot_id)]
+    asyncio.run(orquestrador.atender(80, "", "https://k/abertura"))
+    assert enviados == [("https://k/abertura", enviados[0][1], "responder")]
+    assert "CPF" in enviados[0][1]
+    with db.Sessao() as s:
+        conv = s.get(db.Conversa, 80)
+        assert "CPF" in conv.historico[-1]["content"][0]["text"]
+
+
+def test_disparo_janela_fechada_aciona_template(monkeypatch):
+    from app.config import settings
+
+    chamadas = _silenciar_kommo(monkeypatch, janela=False)
+    monkeypatch.setattr(settings, "kommo_bot_template_id", 777)
+    _lead(82)
+    orquestrador._em_execucao.pop(82, None)
+    r = asyncio.run(orquestrador.iniciar_contato(82))
+    assert r["modo"] == "template"
+    assert chamadas == [(82, 777)]
+    with db.Sessao() as s:
+        assert s.get(db.Abertura, 82) is None
+
+
+def test_disparo_sem_template_recusa_janela_fechada(monkeypatch):
+    from app.config import settings
+
+    chamadas = _silenciar_kommo(monkeypatch, janela=False)
+    monkeypatch.setattr(settings, "kommo_bot_template_id", 0)
+    _lead(83)
+    orquestrador._em_execucao.pop(83, None)
+    try:
+        asyncio.run(orquestrador.iniciar_contato(83))
+        raise AssertionError("deveria recusar")
+    except orquestrador.DisparoRecusado as e:
+        assert e.status == 422
+    assert chamadas == []
+
+
+def test_mensagem_do_cliente_tem_prioridade_sobre_a_abertura(monkeypatch):
+    vistos = []
+    enviados = []
+
+    async def chat(url, texto, acao="responder"):
+        enviados.append(texto)
+
+    async def responder(lead_id, msgs):
+        vistos.append(msgs)
+        return orquestrador.agente.Resposta(texto="eco do cliente")
+
+    monkeypatch.setattr(orquestrador.kommo, "responder_no_chat", chat)
+    monkeypatch.setattr(orquestrador.agente, "responder", responder)
+    with db.Sessao() as s:
+        s.merge(db.Abertura(lead_id=81, texto="ABERTURA", criada_em=db.agora()))
+        s.add(db.MensagemPendente(msg_id="m81", lead_id=81, texto="quero negociar"))
+        s.commit()
+    asyncio.run(orquestrador.atender(81, "", "https://k/cliente"))
+    assert vistos == [["quero negociar"]]
+    assert enviados == ["eco do cliente"]
+
+
+def test_webhook_grava_horario_da_mensagem_do_cliente(monkeypatch):
+    monkeypatch.setattr(orquestrador, "_agendar", lambda lead_id: None)
+    _lead(90)
+    from app.kommo.webhooks import MensagemRecebida
+    orquestrador.receber_mensagem(MensagemRecebida("id90", "oi", 90, "waba", True, "1700000000"))
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, 90)
+        momento = reg.ultima_entrada_em
+        if momento.tzinfo is None:
+            momento = momento.replace(tzinfo=orquestrador.timezone.utc)
+        assert int(momento.timestamp()) == 1700000000
+
+
+def test_disparo_exige_token(monkeypatch):
+    from app import main
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "disparo_token", "segredo")
+    with TestClient(main.app) as c:
+        assert c.post("/disparo", json={"lead_id": 1}).status_code == 401
+        r = c.post("/disparo", json={"lead_id": 99999}, headers={"Authorization": "Bearer segredo"})
+        assert r.status_code == 409
+        monkeypatch.setattr(settings, "disparo_token", "")
+        assert c.post("/disparo", json={"lead_id": 1}, headers={"Authorization": "Bearer segredo"}).status_code == 503
+
+
+def test_leitura_webhooks():
+    m = ler_mensagem({"message[add][0][id]": "abc", "message[add][0][text]": " Oi ",
+                      "message[add][0][entity_id]": "71226401", "message[add][0][entity_type]": "lead",
+                      "message[add][0][type]": "incoming", "message[add][0][origin]": "waba"})
+    assert m.lead_id == 71226401 and m.texto == "Oi" and m.entrada
+    ev = ler_etapas({"leads[status][0][id]": "5", "leads[status][0][status_id]": "77",
+                     "leads[status][0][pipeline_id]": "9"})
+    assert ev[0].lead_id == 5 and ev[0].status_id == 77
+
+
+def test_endpoint_widget_responde_no_chat(monkeypatch):
+    from app import main
+    from app.agente import agente
+
+    enviados = []
+
+    async def fake_responder(lead_id, msgs):
+        return agente.Resposta(texto=f"eco: {msgs[0]}")
+
+    async def fake_chat(url, texto, acao="responder"):
+        enviados.append((url, texto, acao))
+
+    monkeypatch.setattr(agente, "responder", fake_responder)
+    monkeypatch.setattr(orquestrador.kommo, "responder_no_chat", fake_chat)
+
+    with TestClient(main.app) as c:
+        r = c.post("/kommo/agente", data={"token": "x", "data[lead_id]": "42",
+                                          "data[mensagem]": "Oie teste", "return_url": "https://k/continue/1"})
+        assert r.status_code == 200
+    assert enviados == [("https://k/continue/1", "eco: Oie teste", "responder")]

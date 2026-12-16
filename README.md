@@ -1,0 +1,103 @@
+# Agente de cobrança com IA (Kommo + WhatsApp)
+
+Agente que cobra clientes em atraso, negocia dentro da política e fecha acordos, conversando
+pelo WhatsApp que já está conectado na Kommo (via widget "Agente IA" + Salesbot).
+
+## Arquitetura
+
+```
+Cliente (WhatsApp)
+   │
+   ▼
+Kommo ──webhook "Mensagem recebida"──► POST /kommo/mensagem
+   ▲                                     │  filtra canal, etapa e tag "atendimento-humano"
+   │                                     │  agrupa mensagens seguidas (3 s)
+   │◄──── POST /api/v2/salesbot/run ─────┘
+   │
+Salesbot → bloco "Agente IA" ──widget_request──► POST /kommo/agente
+   ▲                                                │
+   │                                                ▼
+   │                                       Agente (LLM + ferramentas)
+   │                                         ├─ verificar_identidade
+   │                                         ├─ consultar_dividas      ─► sistema de cobrança
+   │                                         ├─ simular_acordo         ─► regras (limites no código)
+   │                                         ├─ fechar_acordo          ─► sistema de cobrança
+   │                                         └─ transferir_para_humano ─► tag + tarefa na Kommo
+   │                                                │
+   └──────── POST return_url (resposta) ◄───────────┘
+
+Kommo ──webhook "Lead adicionado / Mudança de etapa"──► POST /kommo/etapa
+         (define quais leads a IA atende: os que estão nas colunas ETAPAS_IA)
+```
+
+### Princípios
+1. **A IA conversa; o código decide os números.** Descontos, parcelas e valores saem de
+   `app/negociacao/regras.py`. A IA só apresenta propostas devolvidas pela ferramenta, e só fecha
+   acordo com um `proposta_id` gerado por ela, então não há como fechar valor inventado.
+2. **Identidade antes da dívida.** Nenhum dado é revelado antes de confirmar o CPF.
+3. **Transbordo claro.** Contestação, pedido de humano, Procon/advogado, situação delicada ou erro
+   geram a tag `atendimento-humano`, uma nota e uma tarefa, e a IA para de responder aquele lead.
+4. **O funil manda.** A IA atende só os leads nas colunas configuradas. Para tirar um lead da IA,
+   mova-o de coluna ou coloque a tag.
+5. **Tudo registrado.** Histórico por lead, propostas e acordos no banco, nota no lead quando fecha.
+
+## Tecnologia
+
+| Peça | Escolha | Por quê |
+|---|---|---|
+| Linguagem/API | Python 3.11+ e FastAPI | ecossistema de IA, assíncrono, simples de manter |
+| IA | Claude (API da Anthropic), com uso de ferramentas | segue bem regras e chama ferramentas com confiabilidade; o modelo é trocável em `MODELO` |
+| Banco | SQLite para começar, **Postgres** em produção | histórico, propostas e acordos com auditoria |
+| Fila/estado | em memória (1 processo) → **Redis** ao escalar | agrupamento de mensagens e controle de execução |
+| Hospedagem | qualquer servidor com HTTPS (Docker, Railway, Render, VPS) | a Kommo precisa alcançar os endpoints |
+
+## Estrutura
+
+```
+app/
+  main.py              endpoints (webhooks e widget)
+  orquestrador.py      filtro, agrupamento, disparo do Salesbot, transbordo, fallback
+  config.py            configurações (.env)
+  db.py                tabelas: leads atendidos, pendentes, conversas, propostas, acordos
+  kommo/
+    cliente.py         API da Kommo (lead, salesbot/run, return_url, tag, nota, tarefa)
+    webhooks.py        leitura dos webhooks (form-urlencoded)
+    auth.py            validação do JWT do widget
+  agente/
+    prompt.py          instruções do agente (tom, regras, compliance)
+    ferramentas.py     ferramentas e execução
+    agente.py          laço modelo ↔ ferramentas com histórico
+  negociacao/
+    regras.py          política de descontos e parcelas por faixa de atraso
+  dividas/
+    repositorio.py     STUB: ligue aqui o sistema onde estão as dívidas e os acordos
+tests/test_fluxo.py    testes sem rede
+```
+
+## Como rodar
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # preencha tokens, chave da IA e ETAPAS_IA
+pytest -q                   # testes locais
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+## Configurar na Kommo
+1. **Bloco Agente IA** no Salesbot: URL = `https://SEU_DOMINIO/kommo/agente`. Remova os gatilhos do bot.
+2. **Webhooks da conta** (Configurações → Integrações → Web hooks):
+   - `https://SEU_DOMINIO/kommo/mensagem` → evento **Mensagem recebida**
+   - `https://SEU_DOMINIO/kommo/etapa` → eventos **Lead adicionado** e **Mudança de etapa**
+3. Preencha `ETAPAS_IA` com os `status_id` das colunas que a IA atende e faça uma carga inicial
+   dos leads que já estão nelas.
+
+## Antes de ir para produção (pendências)
+- [ ] Ligar `dividas/repositorio.py` ao sistema real (dívidas, CPF, registro do acordo, Pix/boleto).
+- [ ] Validar as faixas de `regras.py` com a área de cobrança.
+- [ ] Revisar `prompt.py` com o jurídico (CDC art. 42, LGPD, horários de cobrança).
+- [ ] Confirmar nomes dos campos dos webhooks e o endpoint `salesbot/run` no primeiro teste real
+      (ative log DEBUG para ver o corpo bruto).
+- [ ] Postgres + Redis e mais de um processo.
+- [ ] Painel de acompanhamento: conversas, acordos fechados, taxa de transbordo.
+- [ ] Janela de 24h do WhatsApp: fora dela, retomar contato só com template aprovado.

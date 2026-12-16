@@ -1,0 +1,270 @@
+"""Liga as peças: webhook de mensagem -> agrupamento -> Salesbot -> agente -> resposta no chat.
+
+Estado de execução em memória: rode UM processo (uvicorn sem --workers) nesta versão.
+Para escalar, mova `_agendados` e `_em_execucao` para o Redis.
+"""
+import asyncio
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app import db
+from app.agente import agente
+from app.config import lista, settings
+from app.diretrizes.consulta import texto_vigente
+from app.kommo.cliente import kommo
+from app.kommo.webhooks import MensagemRecebida, MudancaEtapa
+
+log = logging.getLogger("orquestrador")
+
+
+class DisparoRecusado(Exception):
+    def __init__(self, motivo: str, status: int = 409):
+        super().__init__(motivo)
+        self.motivo = motivo
+        self.status = status
+
+_agendados: dict[int, asyncio.Task] = {}
+_em_execucao: dict[int, float] = {}   # lead_id -> momento em que o bot de conversa foi disparado
+_template_em: dict[int, float] = {}   # não bloqueia a resposta se o cliente escrever
+
+
+# ---------- quem a IA atende ----------
+def atualizar_etapa(ev: MudancaEtapa, etapas_ia: set[int]) -> None:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, ev.lead_id) or db.LeadAtendido(lead_id=ev.lead_id)
+        reg.pipeline_id, reg.status_id = ev.pipeline_id, ev.status_id
+        reg.ativo = ev.status_id in etapas_ia
+        reg.atualizado_em = db.agora()
+        s.add(reg)
+        s.commit()
+
+
+def lead_atendido(lead_id: int) -> bool:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, lead_id)
+        return bool(reg and reg.ativo)
+
+
+# ---------- mensagem recebida ----------
+def receber_mensagem(m: MensagemRecebida) -> None:
+    if not m.entrada or not m.lead_id or not m.texto:
+        return
+    origens = lista(settings.kommo_origens_permitidas)
+    if origens and m.origem not in origens:
+        return
+    if not lead_atendido(m.lead_id):
+        return
+    _marcar_entrada(m)
+    with db.Sessao() as s:
+        try:
+            s.add(db.MensagemPendente(msg_id=m.msg_id, lead_id=m.lead_id, texto=m.texto))
+            s.commit()
+        except IntegrityError:
+            return  # webhook repetido
+    _agendar(m.lead_id)
+
+
+def _agendar(lead_id: int) -> None:
+    t = _agendados.get(lead_id)
+    if t and not t.done():
+        t.cancel()  # nova mensagem reinicia a espera (agrupamento)
+    _agendados[lead_id] = asyncio.create_task(_disparar_depois(lead_id))
+
+
+async def _disparar_depois(lead_id: int) -> None:
+    await asyncio.sleep(settings.agrupamento_segundos)
+    inicio = _em_execucao.get(lead_id)
+    if inicio and time.time() - inicio < settings.execucao_timeout_segundos:
+        return  # bot já rodando; as pendentes entram na resposta atual ou na próxima rodada
+    try:
+        if settings.tag_humano in await kommo.tags_do_lead(lead_id):
+            _marcar_processadas(lead_id)
+            return
+        _em_execucao[lead_id] = time.time()
+        await kommo.iniciar_salesbot(lead_id)
+    except Exception:
+        _em_execucao.pop(lead_id, None)
+        log.exception("falha ao iniciar o Salesbot para o lead %s", lead_id)
+
+
+def _pendentes(lead_id: int) -> list[str]:
+    with db.Sessao() as s:
+        regs = s.scalars(select(db.MensagemPendente)
+                         .where(db.MensagemPendente.lead_id == lead_id, db.MensagemPendente.processada.is_(False))
+                         .order_by(db.MensagemPendente.id)).all()
+        for r in regs:
+            r.processada = True
+        s.commit()
+        return [r.texto for r in regs]
+
+
+def _marcar_processadas(lead_id: int) -> None:
+    _pendentes(lead_id)
+
+
+# ---------- chamada do bloco Agente IA (widget_request) ----------
+async def atender(lead_id: int, mensagem_bot: str, return_url: str) -> None:
+    try:
+        pendentes = _pendentes(lead_id)
+        abertura = _consumir_abertura(lead_id)
+        if pendentes:
+            mensagens = pendentes
+        elif abertura:
+            await kommo.responder_no_chat(return_url, abertura, acao="responder")
+            try:
+                _registrar_saida(lead_id, abertura)
+            except Exception:
+                log.exception("primeira mensagem enviada, mas o histórico do lead %s não foi gravado", lead_id)
+            return
+        elif mensagem_bot:
+            mensagens = [mensagem_bot]
+        else:
+            await kommo.responder_no_chat(return_url, None, acao="nada")
+            return
+
+        resp = await agente.responder(lead_id, mensagens)
+        acao = "humano" if resp.transferir_motivo else "responder"
+        await kommo.responder_no_chat(return_url, resp.texto, acao=acao)
+
+        if resp.acordo:
+            await kommo.nota(lead_id, f"Acordo fechado pela IA: {resp.acordo}")
+        if resp.transferir_motivo:
+            await kommo.adicionar_tag(lead_id, settings.tag_humano)
+            await kommo.nota(lead_id, f"IA transferiu para atendimento humano. Motivo: {resp.transferir_motivo}")
+            await kommo.tarefa(lead_id, f"Assumir atendimento (IA): {resp.transferir_motivo}")
+    except Exception:
+        log.exception("falha ao atender o lead %s", lead_id)
+        try:
+            await kommo.responder_no_chat(return_url, agente.MSG_FALLBACK, acao="humano")
+            await kommo.adicionar_tag(lead_id, settings.tag_humano)
+            await kommo.tarefa(lead_id, "Assumir atendimento: falha no agente de IA")
+        except Exception:
+            log.exception("falha também no fallback do lead %s", lead_id)
+    finally:
+        _em_execucao.pop(lead_id, None)
+        if _tem_pendentes(lead_id):
+            _agendar(lead_id)  # cliente escreveu enquanto a IA respondia
+
+
+def _em_andamento(lead_id: int) -> bool:
+    agora_ts = time.time()
+    for mapa in (_em_execucao, _template_em):
+        inicio = mapa.get(lead_id)
+        if inicio and agora_ts - inicio < settings.execucao_timeout_segundos:
+            return True
+    return False
+
+
+def _instante(valor: str) -> datetime:
+    if valor and valor.isdigit():
+        return datetime.fromtimestamp(int(valor), timezone.utc)
+    return db.agora()
+
+
+def _ciente(momento: datetime) -> datetime:
+    if momento.tzinfo is None:
+        return momento.replace(tzinfo=timezone.utc)
+    return momento
+
+
+def _marcar_entrada(m: MensagemRecebida) -> None:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, m.lead_id)
+        if not reg:
+            return
+        reg.ultima_entrada_em = _instante(m.criada_em)
+        s.commit()
+
+
+def _entrada_local_na_janela(lead_id: int) -> bool:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, lead_id)
+        if not reg or not reg.ultima_entrada_em:
+            return False
+        limite = db.agora() - timedelta(hours=settings.janela_whatsapp_horas)
+        return _ciente(reg.ultima_entrada_em) >= limite
+
+
+async def iniciar_contato(lead_id: int) -> dict:
+    """Dispara o Salesbot para o lead. Janela aberta: primeira mensagem. Fechada: template."""
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, lead_id)
+        if not reg or not reg.ativo:
+            raise DisparoRecusado("lead fora das etapas da IA")
+    if _em_andamento(lead_id):
+        raise DisparoRecusado("já existe um disparo em andamento para este lead")
+    if settings.tag_humano in await kommo.tags_do_lead(lead_id):
+        raise DisparoRecusado("lead em atendimento humano")
+
+    desde = int((db.agora() - timedelta(hours=settings.janela_whatsapp_horas)).timestamp())
+    remota = await kommo.cliente_escreveu_na_janela(lead_id, desde)
+    janela_aberta = _entrada_local_na_janela(lead_id) or remota is True
+
+    if janela_aberta:
+        texto = texto_vigente("abertura")
+        if not texto:
+            raise DisparoRecusado("não há trecho vigente 'abertura' para a primeira mensagem", 422)
+        with db.Sessao() as s:
+            s.merge(db.Abertura(lead_id=lead_id, texto=texto, criada_em=db.agora()))
+            s.commit()
+        _em_execucao[lead_id] = time.time()
+        try:
+            await kommo.iniciar_salesbot(lead_id, settings.kommo_bot_id)
+        except Exception:
+            _em_execucao.pop(lead_id, None)
+            _consumir_abertura(lead_id)
+            raise
+        await _nota(lead_id, "IA iniciou contato com mensagem livre (janela de 24h aberta).")
+        return {"ok": True, "lead_id": lead_id, "modo": "mensagem"}
+
+    if not settings.kommo_bot_template_id:
+        raise DisparoRecusado(
+            "janela de 24h fechada e KOMMO_BOT_TEMPLATE_ID não configurado", 422)
+    _template_em[lead_id] = time.time()
+    try:
+        await kommo.iniciar_salesbot(lead_id, settings.kommo_bot_template_id)
+    except Exception:
+        _template_em.pop(lead_id, None)
+        raise
+    await _nota(lead_id, "IA iniciou contato pelo Salesbot de template (janela de 24h fechada).")
+    return {"ok": True, "lead_id": lead_id, "modo": "template"}
+
+
+async def _nota(lead_id: int, texto: str) -> None:
+    try:
+        await kommo.nota(lead_id, texto)
+    except Exception:
+        log.exception("nota de disparo não gravada no lead %s", lead_id)
+
+
+def _consumir_abertura(lead_id: int) -> str | None:
+    with db.Sessao() as s:
+        reg = s.get(db.Abertura, lead_id)
+        if not reg:
+            return None
+        texto = reg.texto
+        s.delete(reg)
+        s.commit()
+        return texto
+
+
+def _registrar_saida(lead_id: int, texto: str) -> None:
+    with db.Sessao() as s:
+        conv = s.get(db.Conversa, lead_id) or db.Conversa(
+            lead_id=lead_id, historico=[], identidade_verificada=False, tentativas_identidade=0)
+        hist = list(conv.historico or [])
+        hist.append({"role": "assistant", "content": [{"type": "text", "text": texto}]})
+        conv.historico = hist
+        conv.atualizada_em = db.agora()
+        s.add(conv)
+        s.commit()
+
+
+def _tem_pendentes(lead_id: int) -> bool:
+    with db.Sessao() as s:
+        return s.scalar(select(db.MensagemPendente.id).where(
+            db.MensagemPendente.lead_id == lead_id, db.MensagemPendente.processada.is_(False)).limit(1)) is not None

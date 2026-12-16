@@ -1,0 +1,15 @@
+# Coolify: build pack Docker Compose. Segredos vêm das variáveis do painel, não daqui.
+# Volume agente-dados persiste o SQLite entre deploys. Uma réplica só.
+services:
+  agente:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8000"
+    volumes:
+      - agente-dados:/data
+
+volumes:
+  agente-dados:

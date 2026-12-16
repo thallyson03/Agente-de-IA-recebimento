@@ -1,0 +1,61 @@
+"""Configuração lida do arquivo .env (veja .env.example)."""
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Kommo
+    kommo_subdominio: str = "gtcrm"
+    kommo_token: str = ""            # token de longa duração da integração "Agente IA"
+    kommo_secret: str = ""           # chave secreta da integração (valida o JWT do widget)
+    kommo_bot_id: int = 215531       # Salesbot que contém o bloco "Agente IA"
+    kommo_bot_template_id: int = 0   # Salesbot do template aprovado; 0 = não configurado
+    disparo_token: str = ""          # autoriza POST /disparo; vazio desliga o endpoint
+    kommo_origens_permitidas: str = ""   # origens/canais aceitos, separados por vírgula (vazio = todos)
+    etapas_ia: str = ""                  # IDs das colunas (status_id) atendidas pela IA, separados por vírgula
+    tag_humano: str = "atendimento-humano"
+    tarefa_responsavel_id: int | None = None  # usuário que recebe as tarefas de transbordo
+
+    @field_validator("tarefa_responsavel_id", mode="before")
+    @classmethod
+    def tarefa_vazia(cls, valor):
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return None
+        return valor
+
+    @field_validator("kommo_bot_template_id", mode="before")
+    @classmethod
+    def template_vazio(cls, valor):
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return 0
+        return valor
+
+    # IA
+    anthropic_api_key: str = ""
+    modelo: str = "claude-sonnet-5-5"
+    max_iteracoes_ferramentas: int = 6
+    historico_max_mensagens: int = 40
+
+    # Simulação de negociação
+    # local = faixas em app/negociacao/regras.py, enquanto a API da empresa não existe
+    # api   = API do sistema da empresa (contrato HTTP ainda não definido)
+    simulacao_provedor: str = "local"
+    simulacao_api_url: str = ""
+
+    # Diretrizes de condução (chunks no banco)
+    diretrizes_max_chunks: int = 8
+
+    # Infra
+    database_url: str = "sqlite:///./agente.db"
+    agrupamento_segundos: float = 3.0     # espera para juntar mensagens seguidas
+    execucao_timeout_segundos: int = 90   # libera o lead se o bot não chamar de volta
+    janela_whatsapp_horas: int = 24
+
+
+settings = Settings()
+
+
+def lista(valor: str) -> list[str]:
+    return [v.strip() for v in valor.split(",") if v.strip()]

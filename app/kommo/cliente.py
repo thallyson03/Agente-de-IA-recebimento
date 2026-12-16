@@ -1,0 +1,93 @@
+"""Chamadas à API da Kommo."""
+import logging
+import time
+
+import httpx
+
+from app.config import settings
+
+log = logging.getLogger("kommo")
+
+
+class Kommo:
+    def __init__(self) -> None:
+        self.base = f"https://{settings.kommo_subdominio}.kommo.com"
+        self.headers = {"Authorization": f"Bearer {settings.kommo_token}"}
+
+    async def _req(self, metodo: str, url: str, **kw) -> httpx.Response:
+        async with httpx.AsyncClient(timeout=20, headers=self.headers) as c:
+            r = await c.request(metodo, url if url.startswith("http") else self.base + url, **kw)
+            r.raise_for_status()
+            return r
+
+    # ---------- leitura ----------
+    async def lead(self, lead_id: int) -> dict:
+        r = await self._req("GET", f"/api/v4/leads/{lead_id}", params={"with": "contacts"})
+        return r.json()
+
+    async def tags_do_lead(self, lead_id: int) -> list[str]:
+        lead = await self.lead(lead_id)
+        return [t["name"] for t in lead.get("_embedded", {}).get("tags", [])]
+
+    # ---------- Salesbot ----------
+    async def iniciar_salesbot(self, lead_id: int, bot_id: int | None = None) -> None:
+        """Dispara um Salesbot no lead. Documentação: POST /api/v4/bots/{id}/run."""
+        bot = settings.kommo_bot_id if bot_id is None else bot_id
+        await self._req("POST", f"/api/v4/bots/{bot}/run", json={
+            "entity_id": lead_id,
+            "entity_type": "leads",
+        })
+
+    async def cliente_escreveu_na_janela(self, lead_id: int, desde_unix: int) -> bool | None:
+        """True se a Kommo tem mensagem recebida do cliente desde `desde_unix`. None se a consulta falhar."""
+        try:
+            r = await self._req("GET", "/api/v4/events", params={
+                "filter[entity]": "lead",
+                "filter[entity_id]": str(lead_id),
+                "filter[type]": "incoming_chat_message",
+                "filter[created_at][from]": desde_unix,
+                "limit": 1,
+            })
+        except Exception:
+            log.warning("não foi possível consultar a janela do lead %s na Kommo", lead_id)
+            return None
+        if r.status_code == 204 or not r.content:
+            return False
+        try:
+            eventos = r.json().get("_embedded", {}).get("events") or []
+        except Exception:
+            return None
+        return bool(eventos)
+
+    async def responder_no_chat(self, return_url: str, texto: str | None, acao: str = "responder") -> None:
+        """Devolve a resposta ao bloco Agente IA; o Salesbot envia o texto no chat."""
+        corpo = {"data": {"acao": acao}, "execute_handlers": []}
+        if texto:
+            corpo["execute_handlers"].append(
+                {"handler": "show", "params": {"type": "text", "value": texto}}
+            )
+        await self._req("POST", return_url, json=corpo)
+
+    # ---------- escrita no lead ----------
+    async def adicionar_tag(self, lead_id: int, tag: str) -> None:
+        await self._req("PATCH", "/api/v4/leads", json=[{"id": lead_id, "tags_to_add": [{"name": tag}]}])
+
+    async def mover_etapa(self, lead_id: int, status_id: int, pipeline_id: int | None = None) -> None:
+        dados = {"id": lead_id, "status_id": status_id}
+        if pipeline_id:
+            dados["pipeline_id"] = pipeline_id
+        await self._req("PATCH", "/api/v4/leads", json=[dados])
+
+    async def nota(self, lead_id: int, texto: str) -> None:
+        await self._req("POST", f"/api/v4/leads/{lead_id}/notes",
+                        json=[{"note_type": "common", "params": {"text": texto}}])
+
+    async def tarefa(self, lead_id: int, texto: str, prazo_minutos: int = 30) -> None:
+        t = {"text": texto, "complete_till": int(time.time()) + prazo_minutos * 60,
+             "entity_id": lead_id, "entity_type": "leads"}
+        if settings.tarefa_responsavel_id:
+            t["responsible_user_id"] = settings.tarefa_responsavel_id
+        await self._req("POST", "/api/v4/tasks", json=[t])
+
+
+kommo = Kommo()
