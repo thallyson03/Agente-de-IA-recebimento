@@ -32,10 +32,11 @@ class Settings(BaseSettings):
             return 0
         return valor
 
-    # IA (xAI / Grok — API OpenAI-compatível; não há tier gratuito de desenvolvedor)
-    xai_api_key: str = ""
-    xai_base_url: str = "https://api.x.ai/v1"
-    modelo: str = "grok-4.3"  # mais barato na tabela atual; troque por grok-4.7 se quiser
+    # IA (Groq — API OpenAI-compatível, com free tier)
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    # Free tier atual: openai/gpt-oss-120b | openai/gpt-oss-20b | qwen/qwen3.8-27b
+    modelo: str = "openai/gpt-oss-120b"
     max_iteracoes_ferramentas: int = 6
     historico_max_mensagens: int = 40
 

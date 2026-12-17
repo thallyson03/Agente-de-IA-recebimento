@@ -1,6 +1,6 @@
 """Laço do agente: modelo + ferramentas, com histórico por lead.
 
-Usa a API da xAI (Grok) no formato OpenAI Chat Completions.
+Usa a API da Groq no formato OpenAI Chat Completions.
 """
 import json
 from dataclasses import dataclass
@@ -14,8 +14,8 @@ from app.agente.prompt import montar_prompt
 from app.config import settings
 
 cliente_ia = AsyncOpenAI(
-    api_key=settings.xai_api_key or "ausente",
-    base_url=settings.xai_base_url.rstrip("/"),
+    api_key=settings.groq_api_key or "ausente",
+    base_url=settings.groq_base_url.rstrip("/"),
 )
 
 MSG_FALLBACK = "Desculpe, tive uma instabilidade aqui. Vou pedir para alguém da nossa equipe te ajudar."
@@ -29,7 +29,7 @@ class Resposta:
 
 
 def _ferramentas_openai() -> list[dict]:
-    """Converte o schema interno (estilo Anthropic) para tools OpenAI/xAI."""
+    """Converte o schema interno (estilo Anthropic) para tools OpenAI/Groq."""
     saida = []
     for f in FERRAMENTAS:
         saida.append({
@@ -110,8 +110,8 @@ def _mensagens_api(prompt: str, hist: list) -> list[dict]:
 
 
 async def responder(lead_id: int, mensagens_cliente: list[str]) -> Resposta:
-    if not settings.xai_api_key:
-        raise RuntimeError("XAI_API_KEY não configurada")
+    if not settings.groq_api_key:
+        raise RuntimeError("GROQ_API_KEY não configurada")
 
     texto_cliente = "\n".join(mensagens_cliente)
     prompt = montar_prompt(consulta=texto_cliente)
