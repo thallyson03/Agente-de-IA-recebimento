@@ -46,7 +46,7 @@ Kommo ──webhook "Lead adicionado / Mudança de etapa"──► POST /kommo/e
 | Peça | Escolha | Por quê |
 |---|---|---|
 | Linguagem/API | Python 3.11+ e FastAPI | ecossistema de IA, assíncrono, simples de manter |
-| IA | Claude (API da Anthropic), com uso de ferramentas | segue bem regras e chama ferramentas com confiabilidade; o modelo é trocável em `MODELO` |
+| IA | Grok (API xAI, OpenAI-compatível), com ferramentas | modelo padrão `grok-4.3`; troque em `MODELO` / `XAI_API_KEY` |
 | Banco | SQLite para começar, **Postgres** em produção | histórico, propostas e acordos com auditoria |
 | Fila/estado | em memória (1 processo) → **Redis** ao escalar | agrupamento de mensagens e controle de execução |
 | Hospedagem | qualquer servidor com HTTPS (Docker, Railway, Render, VPS) | a Kommo precisa alcançar os endpoints |

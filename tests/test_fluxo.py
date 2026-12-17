@@ -288,6 +288,30 @@ def test_achatar_json_do_widget():
     assert plano["return_url"] == "u"
 
 
+def test_ferramentas_openai_e_historico_misto():
+    from app.agente import agente
+
+    tools = agente._ferramentas_openai()
+    assert tools[0]["type"] == "function"
+    assert tools[0]["function"]["name"] == "verificar_identidade"
+    assert "properties" in tools[0]["function"]["parameters"]
+
+    antigo = [
+        {"role": "user", "content": "oi"},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "cpf?"},
+            {"type": "tool_use", "id": "t1", "name": "verificar_identidade", "input": {"cpf": "1"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "{\"ok\": false}"},
+        ]},
+    ]
+    n = agente._normalizar_historico(antigo)
+    assert n[0] == {"role": "user", "content": "oi"}
+    assert n[1]["role"] == "assistant" and n[1]["tool_calls"][0]["id"] == "t1"
+    assert n[2]["role"] == "tool" and n[2]["tool_call_id"] == "t1"
+
+
 def test_token_jwt_hs256(monkeypatch):
     import jwt as pyjwt
     from app.config import settings
