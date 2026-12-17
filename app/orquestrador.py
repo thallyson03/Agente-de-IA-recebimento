@@ -37,10 +37,12 @@ def atualizar_etapa(ev: MudancaEtapa, etapas_ia: set[int]) -> None:
     with db.Sessao() as s:
         reg = s.get(db.LeadAtendido, ev.lead_id) or db.LeadAtendido(lead_id=ev.lead_id)
         reg.pipeline_id, reg.status_id = ev.pipeline_id, ev.status_id
-        reg.ativo = ev.status_id in etapas_ia
+        # Sem ETAPAS_IA configurado, a IA atende qualquer coluna (evita silêncio após mudança de etapa).
+        reg.ativo = (ev.status_id in etapas_ia) if etapas_ia else True
         reg.atualizado_em = db.agora()
         s.add(reg)
         s.commit()
+        log.info("lead %s → status_id=%s ativo=%s", ev.lead_id, ev.status_id, reg.ativo)
 
 
 def lead_atendido(lead_id: int) -> bool:
@@ -52,11 +54,18 @@ def lead_atendido(lead_id: int) -> bool:
 # ---------- mensagem recebida ----------
 def receber_mensagem(m: MensagemRecebida) -> None:
     if not m.entrada or not m.lead_id or not m.texto:
+        log.info("mensagem ignorada (entrada=%s lead=%s texto=%s)", m.entrada, m.lead_id, bool(m.texto))
         return
     origens = lista(settings.kommo_origens_permitidas)
     if origens and m.origem not in origens:
+        log.info("lead %s: origem %r fora das permitidas", m.lead_id, m.origem)
         return
     if not lead_atendido(m.lead_id):
+        log.warning(
+            "lead %s: mensagem recebida mas lead fora das etapas da IA "
+            "(confira ETAPAS_IA ou a coluna do funil)",
+            m.lead_id,
+        )
         return
     _marcar_entrada(m)
     with db.Sessao() as s:
@@ -64,27 +73,47 @@ def receber_mensagem(m: MensagemRecebida) -> None:
             s.add(db.MensagemPendente(msg_id=m.msg_id, lead_id=m.lead_id, texto=m.texto))
             s.commit()
         except IntegrityError:
-            return  # webhook repetido
+            log.info("lead %s: webhook de mensagem repetido (%s)", m.lead_id, m.msg_id)
+            return
+    log.info("lead %s: mensagem pendente agendada (%r)", m.lead_id, m.texto[:80])
     _agendar(m.lead_id)
 
 
 def _agendar(lead_id: int) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        log.error("lead %s: sem event loop para agendar o Salesbot", lead_id)
+        return
     t = _agendados.get(lead_id)
     if t and not t.done():
         t.cancel()  # nova mensagem reinicia a espera (agrupamento)
-    _agendados[lead_id] = asyncio.create_task(_disparar_depois(lead_id))
+    _agendados[lead_id] = loop.create_task(_disparar_depois(lead_id))
 
 
 async def _disparar_depois(lead_id: int) -> None:
     await asyncio.sleep(settings.agrupamento_segundos)
     inicio = _em_execucao.get(lead_id)
     if inicio and time.time() - inicio < settings.execucao_timeout_segundos:
-        return  # bot já rodando; as pendentes entram na resposta atual ou na próxima rodada
+        # Não descarta: o finally do atendimento pode ter perdido a corrida com esta mensagem.
+        espera = max(1.0, settings.execucao_timeout_segundos - (time.time() - inicio) + 0.5)
+        log.info("lead %s ainda em execução; nova tentativa de Salesbot em %.1fs", lead_id, espera)
+        await asyncio.sleep(espera)
+        if _em_execucao.get(lead_id) and time.time() - _em_execucao[lead_id] < settings.execucao_timeout_segundos:
+            log.warning("lead %s: execução anterior não liberou; forçando novo disparo", lead_id)
+            _em_execucao.pop(lead_id, None)
+    if not _tem_pendentes(lead_id):
+        log.info("lead %s: sem mensagens pendentes após a espera", lead_id)
+        return
     try:
         if settings.tag_humano in await kommo.tags_do_lead(lead_id):
-            _marcar_processadas(lead_id)
+            log.warning(
+                "lead %s: tag %r presente — IA não responde (remova a tag na Kommo)",
+                lead_id, settings.tag_humano,
+            )
             return
         _em_execucao[lead_id] = time.time()
+        log.info("lead %s: iniciando Salesbot %s", lead_id, settings.kommo_bot_id)
         await kommo.iniciar_salesbot(lead_id)
     except Exception:
         _em_execucao.pop(lead_id, None)
