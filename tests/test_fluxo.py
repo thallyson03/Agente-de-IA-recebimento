@@ -286,3 +286,16 @@ def test_achatar_json_do_widget():
     assert plano["data[lead_id]"] == "7"
     assert plano["data[mensagem]"] == "oi"
     assert plano["return_url"] == "u"
+
+
+def test_token_jwt_hs256(monkeypatch):
+    import jwt as pyjwt
+    from app.config import settings
+    from app.kommo.auth import token_valido
+
+    monkeypatch.setattr(settings, "kommo_secret", "segredo-de-teste-com-32-bytes!!")
+    bom = pyjwt.encode({"account_id": 1}, settings.kommo_secret, algorithm="HS256")
+    assert token_valido(bom) is True
+    assert token_valido("Bearer " + bom) is True
+    assert token_valido(pyjwt.encode({"a": 1}, "outra", algorithm="HS256")) is False
+    assert token_valido("nao-e-jwt") is False
