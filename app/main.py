@@ -38,16 +38,35 @@ async def ciclo_de_vida(_app: FastAPI):
 app = FastAPI(title="Agente de cobrança", lifespan=ciclo_de_vida)
 
 
-async def _form(request: Request) -> dict:
+async def _corpo(request: Request) -> dict:
+    """Lê form-urlencoded (webhooks) ou JSON (widget_request da documentação Kommo)."""
+    tipo = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if tipo == "application/json":
+        bruto = await request.json()
+        return _achatar(bruto if isinstance(bruto, dict) else {})
     form = await request.form()
     dados = {k: str(v) for k, v in form.items()}
     log.debug("webhook %s: %s", request.url.path, dados)
     return dados
 
 
+def _achatar(dados: dict, prefixo: str = "") -> dict:
+    """{'data': {'lead_id': 1}} -> {'data[lead_id]': '1'}; mantém chaves já planas."""
+    saida: dict[str, str] = {}
+    for chave, valor in dados.items():
+        caminho = f"{prefixo}[{chave}]" if prefixo else str(chave)
+        if isinstance(valor, dict):
+            saida.update(_achatar(valor, caminho if prefixo else chave))
+        elif valor is None:
+            continue
+        else:
+            saida[caminho] = str(valor)
+    return saida
+
+
 @app.post("/kommo/mensagem")
 async def webhook_mensagem(request: Request):
-    m = ler_mensagem(await _form(request))
+    m = ler_mensagem(await _corpo(request))
     if m:
         orquestrador.receber_mensagem(m)
     return {"ok": True}
@@ -55,24 +74,26 @@ async def webhook_mensagem(request: Request):
 
 @app.post("/kommo/etapa")
 async def webhook_etapa(request: Request):
-    for ev in ler_etapas(await _form(request)):
+    for ev in ler_etapas(await _corpo(request)):
         orquestrador.atualizar_etapa(ev, ETAPAS_IA)
     return {"ok": True}
 
 
 @app.post("/kommo/agente")
 async def widget_request(request: Request, tarefas: BackgroundTasks):
-    dados = await _form(request)
+    dados = await _corpo(request)
     if not token_valido(dados.get("token", "")):
         raise HTTPException(401, "token inválido")
+    lead_bruto = dados.get("data[lead_id]") or dados.get("lead_id", "")
     try:
-        lead_id = int(dados.get("data[lead_id]", ""))
+        lead_id = int(lead_bruto)
     except ValueError:
         raise HTTPException(400, "lead_id ausente")
     return_url = dados.get("return_url", "")
     if not return_url:
         raise HTTPException(400, "return_url ausente")
-    tarefas.add_task(orquestrador.atender, lead_id, dados.get("data[mensagem]", ""), return_url)
+    mensagem = dados.get("data[mensagem]") or dados.get("data[message]") or ""
+    tarefas.add_task(orquestrador.atender, lead_id, mensagem, return_url)
     return {"ok": True}
 
 

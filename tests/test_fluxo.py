@@ -266,4 +266,23 @@ def test_endpoint_widget_responde_no_chat(monkeypatch):
         r = c.post("/kommo/agente", data={"token": "x", "data[lead_id]": "42",
                                           "data[mensagem]": "Oie teste", "return_url": "https://k/continue/1"})
         assert r.status_code == 200
-    assert enviados == [("https://k/continue/1", "eco: Oie teste", "responder")]
+        r2 = c.post("/kommo/agente", json={
+            "token": "x",
+            "data": {"lead_id": 42, "message": "json kommo"},
+            "return_url": "https://k/continue/2",
+        })
+        assert r2.status_code == 200
+    assert enviados == [
+        ("https://k/continue/1", "eco: Oie teste", "responder"),
+        ("https://k/continue/2", "eco: json kommo", "responder"),
+    ]
+
+
+def test_achatar_json_do_widget():
+    from app.main import _achatar
+
+    plano = _achatar({"token": "abc", "data": {"lead_id": 7, "mensagem": "oi"}, "return_url": "u"})
+    assert plano["token"] == "abc"
+    assert plano["data[lead_id]"] == "7"
+    assert plano["data[mensagem]"] == "oi"
+    assert plano["return_url"] == "u"
