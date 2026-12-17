@@ -310,6 +310,7 @@ def test_ferramentas_openai_e_historico_misto():
     assert n[0] == {"role": "user", "content": "oi"}
     assert n[1]["role"] == "assistant" and n[1]["tool_calls"][0]["id"] == "t1"
     assert n[2]["role"] == "tool" and n[2]["tool_call_id"] == "t1"
+    assert n[2]["name"] == "verificar_identidade"  # Groq gpt-oss exige name no role=tool
 
 
 def test_token_jwt_hs256(monkeypatch):

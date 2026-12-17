@@ -1,6 +1,7 @@
 """Laço do agente: modelo + ferramentas, com histórico por lead.
 
 Usa a API da Groq no formato OpenAI Chat Completions.
+Os modelos gpt-oss (harmony) exigem `name` em toda mensagem role=tool.
 """
 import json
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ cliente_ia = AsyncOpenAI(
     base_url=settings.groq_base_url.rstrip("/"),
 )
 
-MSG_FALLBACK = "Desculpe, tive uma instabilidade aqui. Vou pedir para alguém da nossa equipe te ajudar."
+MSG_FALLBACK = "Desculpe, tive uma instabilidade. Vou pedir ajuda da equipe."
 
 
 @dataclass
@@ -29,15 +30,21 @@ class Resposta:
 
 
 def _ferramentas_openai() -> list[dict]:
-    """Converte o schema interno (estilo Anthropic) para tools OpenAI/Groq."""
+    """Converte o schema interno para tools OpenAI/Groq."""
     saida = []
     for f in FERRAMENTAS:
+        nome = (f.get("name") or "").strip()
+        if not nome:
+            continue
+        params = f.get("input_schema") or {"type": "object", "properties": {}}
+        if not params.get("properties"):
+            params = {**params, "properties": {}}
         saida.append({
             "type": "function",
             "function": {
-                "name": f["name"],
+                "name": nome,
                 "description": f.get("description", ""),
-                "parameters": f.get("input_schema") or {"type": "object", "properties": {}},
+                "parameters": params,
             },
         })
     return saida
@@ -55,8 +62,28 @@ def _cortar_historico(hist: list) -> list:
     return hist[inicio:]
 
 
+def _mapa_nomes_ferramentas(hist: list) -> dict[str, str]:
+    """tool_call_id -> nome da função, a partir das tool_calls do assistente."""
+    nomes: dict[str, str] = {}
+    for msg in hist:
+        for tc in msg.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            tid = tc.get("id")
+            nome = ((tc.get("function") or {}).get("name") or "").strip()
+            if tid and nome:
+                nomes[tid] = nome
+        content = msg.get("content")
+        if isinstance(content, list):
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") and b.get("name"):
+                    nomes[b["id"]] = b["name"]
+    return nomes
+
+
 def _normalizar_historico(hist: list) -> list:
-    """Aceita histórico antigo (blocos Anthropic) e o formato OpenAI atual."""
+    """Aceita histórico antigo (Anthropic) e o formato OpenAI. Groq gpt-oss exige name no role=tool."""
+    nomes = _mapa_nomes_ferramentas(hist)
     saida = []
     for msg in hist:
         role = msg.get("role")
@@ -65,8 +92,23 @@ def _normalizar_historico(hist: list) -> list:
             saida.append({"role": "user", "content": content})
         elif role == "assistant" and isinstance(content, str):
             item = {"role": "assistant", "content": content}
-            if msg.get("tool_calls"):
-                item["tool_calls"] = msg["tool_calls"]
+            tool_calls = []
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                nome = ((tc.get("function") or {}).get("name") or "").strip()
+                if not nome:
+                    continue
+                tool_calls.append({
+                    "id": tc.get("id") or f"call_{uuid4().hex[:24]}",
+                    "type": "function",
+                    "function": {
+                        "name": nome,
+                        "arguments": (tc.get("function") or {}).get("arguments") or "{}",
+                    },
+                })
+            if tool_calls:
+                item["tool_calls"] = tool_calls
             saida.append(item)
         elif role == "assistant" and isinstance(content, list):
             textos = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
@@ -74,11 +116,14 @@ def _normalizar_historico(hist: list) -> list:
             for b in content:
                 if not isinstance(b, dict) or b.get("type") != "tool_use":
                     continue
+                nome = (b.get("name") or "").strip()
+                if not nome:
+                    continue
                 tool_calls.append({
                     "id": b.get("id") or f"call_{uuid4().hex[:24]}",
                     "type": "function",
                     "function": {
-                        "name": b.get("name", ""),
+                        "name": nome,
                         "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False),
                     },
                 })
@@ -88,16 +133,27 @@ def _normalizar_historico(hist: list) -> list:
             saida.append(item)
         elif role == "user" and isinstance(content, list):
             for b in content:
-                if isinstance(b, dict) and b.get("type") == "tool_result":
-                    saida.append({
-                        "role": "tool",
-                        "tool_call_id": b.get("tool_use_id", ""),
-                        "content": b.get("content", ""),
-                    })
+                if not isinstance(b, dict) or b.get("type") != "tool_result":
+                    continue
+                tid = b.get("tool_use_id", "")
+                nome = (b.get("name") or nomes.get(tid) or "").strip()
+                if not nome:
+                    continue
+                saida.append({
+                    "role": "tool",
+                    "tool_call_id": tid,
+                    "name": nome,
+                    "content": b.get("content", ""),
+                })
         elif role == "tool":
+            tid = msg.get("tool_call_id", "")
+            nome = (msg.get("name") or nomes.get(tid) or "").strip()
+            if not nome:
+                continue
             saida.append({
                 "role": "tool",
-                "tool_call_id": msg.get("tool_call_id", ""),
+                "tool_call_id": tid,
+                "name": nome,
                 "content": content if isinstance(content, str) else str(content),
             })
         elif role == "system" and isinstance(content, str):
@@ -130,13 +186,17 @@ async def responder(lead_id: int, mensagens_cliente: list[str]) -> Resposta:
                 max_tokens=1024,
                 messages=_mensagens_api(prompt, hist),
                 tools=_ferramentas_openai(),
+                parallel_tool_calls=False,  # gpt-oss na Groq não aceita tools em paralelo
             )
             escolha = r.choices[0]
             msg = escolha.message
             texto_final = (msg.content or "").strip()
 
             assistente: dict = {"role": "assistant", "content": msg.content}
-            tool_calls = msg.tool_calls or []
+            tool_calls = [
+                tc for tc in (msg.tool_calls or [])
+                if tc.function and (tc.function.name or "").strip()
+            ]
             if tool_calls:
                 assistente["tool_calls"] = [
                     {
@@ -165,6 +225,7 @@ async def responder(lead_id: int, mensagens_cliente: list[str]) -> Resposta:
                 hist.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
+                    "name": tc.function.name,
                     "content": resultado,
                 })
         else:

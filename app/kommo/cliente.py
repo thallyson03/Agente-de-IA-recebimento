@@ -66,7 +66,15 @@ class Kommo:
             corpo["execute_handlers"].append(
                 {"handler": "show", "params": {"type": "text", "value": texto}}
             )
-        await self._req("POST", return_url, json=corpo)
+        try:
+            await self._req("POST", return_url, json=corpo)
+        except httpx.HTTPStatusError as e:
+            # continue_id já consumido (dois widget_request) ou payload rejeitado
+            detalhe = (e.response.text or "")[:300]
+            log.error("continue Salesbot %s: %s %s", e.response.status_code, return_url, detalhe)
+            if e.response.status_code == 400 and acao in ("responder", "humano", "nada"):
+                return
+            raise
 
     # ---------- escrita no lead ----------
     async def adicionar_tag(self, lead_id: int, tag: str) -> None:
