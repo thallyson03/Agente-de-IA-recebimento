@@ -8,6 +8,39 @@ from app.config import settings
 
 log = logging.getLogger("kommo")
 
+LIMITE_SHOW_KOMMO = 80
+MAX_HANDLERS_SHOW = 10
+
+
+def partir_mensagem_kommo(texto: str | None, limite: int = LIMITE_SHOW_KOMMO) -> list[str]:
+    """Quebra o texto em pedaços ≤ limite (preferência por espaço), no máximo 10 partes."""
+    bruto = (texto or "").strip()
+    if not bruto:
+        return []
+    if limite < 1:
+        raise ValueError("limite inválido")
+    partes: list[str] = []
+    resto = bruto
+    while resto and len(partes) < MAX_HANDLERS_SHOW:
+        if len(resto) <= limite:
+            partes.append(resto)
+            break
+        pedaco = resto[:limite]
+        corte = pedaco.rfind(" ")
+        if corte < limite // 3:
+            corte = limite
+        partes.append(resto[:corte].rstrip())
+        resto = resto[corte:].lstrip()
+    if resto:
+        log.warning(
+            "resposta truncada para o limite da Kommo (%s handlers × %s chars)",
+            MAX_HANDLERS_SHOW, limite,
+        )
+        ultima = partes[-1]
+        sufixo = "…"
+        partes[-1] = (ultima[: max(0, limite - len(sufixo))].rstrip() + sufixo)[:limite]
+    return [p for p in partes if p]
+
 
 class Kommo:
     def __init__(self) -> None:
@@ -60,12 +93,14 @@ class Kommo:
         return bool(eventos)
 
     async def responder_no_chat(self, return_url: str, texto: str | None, acao: str = "responder") -> None:
-        """Devolve a resposta ao bloco Agente IA; o Salesbot envia o texto no chat."""
-        corpo = {"data": {"acao": acao}, "execute_handlers": []}
-        if texto:
-            corpo["execute_handlers"].append(
-                {"handler": "show", "params": {"type": "text", "value": texto}}
-            )
+        """Devolve a resposta ao bloco Agente IA; o Salesbot envia o texto no chat.
+
+        A Kommo limita cada `show` a 80 caracteres. Textos longos viram vários handlers.
+        """
+        corpo = {"data": {"acao": acao}, "execute_handlers": [
+            {"handler": "show", "params": {"type": "text", "value": parte}}
+            for parte in partir_mensagem_kommo(texto)
+        ]}
         try:
             await self._req("POST", return_url, json=corpo)
         except httpx.HTTPStatusError as e:

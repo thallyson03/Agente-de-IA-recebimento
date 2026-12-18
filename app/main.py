@@ -16,15 +16,12 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 
 from app import db, orquestrador
 from app.diretrizes.consulta import garantir_codigos_ausentes, semear_se_vazio
-from app.config import lista, settings
+from app.config import settings
 from app.kommo.auth import token_valido
 from app.kommo.webhooks import ler_etapas, ler_mensagem
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("api")
-
-ETAPAS_IA = {int(x) for x in lista(settings.etapas_ia)}
-
 
 
 @asynccontextmanager
@@ -68,14 +65,14 @@ def _achatar(dados: dict, prefixo: str = "") -> dict:
 async def webhook_mensagem(request: Request):
     m = ler_mensagem(await _corpo(request))
     if m:
-        orquestrador.receber_mensagem(m)
+        await orquestrador.receber_mensagem(m)
     return {"ok": True}
 
 
 @app.post("/kommo/etapa")
 async def webhook_etapa(request: Request):
     for ev in ler_etapas(await _corpo(request)):
-        orquestrador.atualizar_etapa(ev, ETAPAS_IA)
+        orquestrador.atualizar_etapa(ev)
     return {"ok": True}
 
 

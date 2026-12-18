@@ -33,16 +33,25 @@ _template_em: dict[int, float] = {}   # não bloqueia a resposta se o cliente es
 
 
 # ---------- quem a IA atende ----------
-def atualizar_etapa(ev: MudancaEtapa, etapas_ia: set[int]) -> None:
+def etapas_ia_atuais() -> set[int]:
+    """Lê ETAPAS_IA a cada uso (não congela o valor da subida do processo)."""
+    return {int(x) for x in lista(settings.etapas_ia)}
+
+
+def atualizar_etapa(ev: MudancaEtapa, etapas_ia: set[int] | None = None) -> None:
+    etapas = etapas_ia if etapas_ia is not None else etapas_ia_atuais()
     with db.Sessao() as s:
         reg = s.get(db.LeadAtendido, ev.lead_id) or db.LeadAtendido(lead_id=ev.lead_id)
         reg.pipeline_id, reg.status_id = ev.pipeline_id, ev.status_id
-        # Sem ETAPAS_IA configurado, a IA atende qualquer coluna (evita silêncio após mudança de etapa).
-        reg.ativo = (ev.status_id in etapas_ia) if etapas_ia else True
+        # Sem ETAPAS_IA configurado, a IA atende qualquer coluna.
+        reg.ativo = (ev.status_id in etapas) if etapas else True
         reg.atualizado_em = db.agora()
         s.add(reg)
         s.commit()
-        log.info("lead %s → status_id=%s ativo=%s", ev.lead_id, ev.status_id, reg.ativo)
+        log.info(
+            "lead %s → status_id=%s ativo=%s (ETAPAS_IA=%s)",
+            ev.lead_id, ev.status_id, reg.ativo, sorted(etapas) if etapas else "todas",
+        )
 
 
 def lead_atendido(lead_id: int) -> bool:
@@ -51,8 +60,26 @@ def lead_atendido(lead_id: int) -> bool:
         return bool(reg and reg.ativo)
 
 
+async def sincronizar_lead_da_kommo(lead_id: int) -> bool:
+    """Consulta o status atual na Kommo e atualiza leads_atendidos. Evita ativo=False obsoleto."""
+    try:
+        dados = await kommo.lead(lead_id)
+    except Exception:
+        log.exception("lead %s: falha ao sincronizar etapa na Kommo", lead_id)
+        return lead_atendido(lead_id)
+    status_id = dados.get("status_id")
+    if status_id is None:
+        return lead_atendido(lead_id)
+    atualizar_etapa(MudancaEtapa(
+        lead_id=lead_id,
+        pipeline_id=int(dados.get("pipeline_id") or 0),
+        status_id=int(status_id),
+    ))
+    return lead_atendido(lead_id)
+
+
 # ---------- mensagem recebida ----------
-def receber_mensagem(m: MensagemRecebida) -> None:
+async def receber_mensagem(m: MensagemRecebida) -> None:
     if not m.entrada or not m.lead_id or not m.texto:
         log.info("mensagem ignorada (entrada=%s lead=%s texto=%s)", m.entrada, m.lead_id, bool(m.texto))
         return
@@ -60,10 +87,11 @@ def receber_mensagem(m: MensagemRecebida) -> None:
     if origens and m.origem not in origens:
         log.info("lead %s: origem %r fora das permitidas", m.lead_id, m.origem)
         return
-    if not lead_atendido(m.lead_id):
+    # Sempre sincroniza: o registro local pode estar desatualizado após mudar ETAPAS_IA.
+    if not await sincronizar_lead_da_kommo(m.lead_id):
         log.warning(
             "lead %s: mensagem recebida mas lead fora das etapas da IA "
-            "(confira ETAPAS_IA ou a coluna do funil)",
+            "(confira ETAPAS_IA; inclua o status_id da coluna atual)",
             m.lead_id,
         )
         return

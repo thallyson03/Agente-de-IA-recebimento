@@ -213,15 +213,33 @@ def test_mensagem_do_cliente_tem_prioridade_sobre_a_abertura(monkeypatch):
 
 def test_webhook_grava_horario_da_mensagem_do_cliente(monkeypatch):
     monkeypatch.setattr(orquestrador, "_agendar", lambda lead_id: None)
+
+    async def sync_ok(lead_id):
+        return True
+
+    monkeypatch.setattr(orquestrador, "sincronizar_lead_da_kommo", sync_ok)
     _lead(90)
     from app.kommo.webhooks import MensagemRecebida
-    orquestrador.receber_mensagem(MensagemRecebida("id90", "oi", 90, "waba", True, "1700000000"))
+    asyncio.run(orquestrador.receber_mensagem(
+        MensagemRecebida("id90", "oi", 90, "waba", True, "1700000000")))
     with db.Sessao() as s:
         reg = s.get(db.LeadAtendido, 90)
         momento = reg.ultima_entrada_em
         if momento.tzinfo is None:
             momento = momento.replace(tzinfo=orquestrador.timezone.utc)
         assert int(momento.timestamp()) == 1700000000
+
+
+def test_partir_mensagem_kommo_respeita_80_chars():
+    from app.kommo.cliente import partir_mensagem_kommo
+
+    assert partir_mensagem_kommo("") == []
+    assert partir_mensagem_kommo("oi") == ["oi"]
+    longo = "palavra " * 30  # bem acima de 80
+    partes = partir_mensagem_kommo(longo)
+    assert len(partes) >= 2
+    assert all(len(p) <= 80 for p in partes)
+    assert "".join(partes).replace(" ", "")[:20] == longo.replace(" ", "")[:20]
 
 
 def test_disparo_exige_token(monkeypatch):
