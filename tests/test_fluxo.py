@@ -230,16 +230,26 @@ def test_webhook_grava_horario_da_mensagem_do_cliente(monkeypatch):
         assert int(momento.timestamp()) == 1700000000
 
 
-def test_partir_mensagem_kommo_respeita_80_chars():
-    from app.kommo.cliente import partir_mensagem_kommo
+def test_responder_no_chat_envia_json_do_widget(monkeypatch):
+    from app.kommo.cliente import Kommo
 
-    assert partir_mensagem_kommo("") == []
-    assert partir_mensagem_kommo("oi") == ["oi"]
-    longo = "palavra " * 30  # bem acima de 80
-    partes = partir_mensagem_kommo(longo)
-    assert len(partes) >= 2
-    assert all(len(p) <= 80 for p in partes)
-    assert "".join(partes).replace(" ", "")[:20] == longo.replace(" ", "")[:20]
+    enviados = []
+
+    async def fake_req(self, metodo, url, **kw):
+        enviados.append((metodo, url, kw.get("json")))
+
+    monkeypatch.setattr(Kommo, "_req", fake_req)
+    texto = "Olá! Pode me informar o seu CPF para eu confirmar a identidade e seguir com o atendimento?"
+    asyncio.run(Kommo().responder_no_chat("https://k/continue/1", texto))
+    asyncio.run(Kommo().responder_no_chat("https://k/continue/2", None, acao="nada"))
+    assert enviados == [
+        ("POST", "https://k/continue/1", {
+            "data": {"acao": "responder", "resposta": texto, "tem_resposta": "1"},
+        }),
+        ("POST", "https://k/continue/2", {
+            "data": {"acao": "nada", "resposta": "", "tem_resposta": "0"},
+        }),
+    ]
 
 
 def test_disparo_exige_token(monkeypatch):

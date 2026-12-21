@@ -85,7 +85,10 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 ## Configurar na Kommo
-1. **Bloco Agente IA** no Salesbot: URL = `https://SEU_DOMINIO/kommo/agente`. Remova os gatilhos do bot.
+1. **Bloco Agente IA** (widget 1.0.4) no Salesbot: URL = `https://SEU_DOMINIO/kommo/agente`.
+   Depois do bloco, envie `{{json.resposta}}` no chat quando `{{json.tem_resposta}}` for `1`.
+   Use `{{json.acao}}` para o caminho de transbordo (`humano`) ou silêncio (`nada`).
+   Remova os gatilhos do bot.
 2. **Webhooks da conta** (Configurações → Integrações → Web hooks):
    - `https://SEU_DOMINIO/kommo/mensagem` → evento **Mensagem recebida**
    - `https://SEU_DOMINIO/kommo/etapa` → eventos **Lead adicionado** e **Mudança de etapa**
