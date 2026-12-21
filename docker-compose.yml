@@ -1,5 +1,6 @@
 # Coolify: build pack Docker Compose. Segredos vêm das variáveis do painel, não daqui.
 # Volume agente-dados persiste o SQLite entre deploys. Uma réplica só.
+# As referências ${VAR} fazem o Coolify entregar cada variável ao container.
 services:
   agente:
     build:
@@ -8,6 +9,25 @@ services:
     restart: unless-stopped
     expose:
       - "8000"
+    environment:
+      KOMMO_SUBDOMINIO: ${KOMMO_SUBDOMINIO:-gtcrm}
+      KOMMO_TOKEN: ${KOMMO_TOKEN:-}
+      KOMMO_SECRET: ${KOMMO_SECRET:-}
+      KOMMO_BOT_ID: ${KOMMO_BOT_ID:-215531}
+      KOMMO_BOT_TEMPLATE_ID: ${KOMMO_BOT_TEMPLATE_ID:-0}
+      DISPARO_TOKEN: ${DISPARO_TOKEN:-}
+      KOMMO_ORIGENS_PERMITIDAS: ${KOMMO_ORIGENS_PERMITIDAS:-}
+      ETAPAS_IA: ${ETAPAS_IA:-}
+      TAG_HUMANO: ${TAG_HUMANO:-atendimento-humano}
+      TAREFA_RESPONSAVEL_ID: ${TAREFA_RESPONSAVEL_ID:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      MODELO: ${MODELO:-openai/gpt-oss-120b}
+      SIMULACAO_PROVEDOR: ${SIMULACAO_PROVEDOR:-local}
+      SIMULACAO_API_URL: ${SIMULACAO_API_URL:-}
+      DIRETRIZES_MAX_CHUNKS: ${DIRETRIZES_MAX_CHUNKS:-8}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/agente.db}
+      AGRUPAMENTO_SEGUNDOS: ${AGRUPAMENTO_SEGUNDOS:-3}
     volumes:
       - agente-dados:/data
 

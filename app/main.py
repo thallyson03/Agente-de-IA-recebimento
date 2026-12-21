@@ -35,6 +35,7 @@ async def ciclo_de_vida(_app: FastAPI):
     db.criar_tabelas()
     semear_se_vazio()
     garantir_codigos_ausentes()
+    log.info("disparo %s", "habilitado" if settings.disparo_token else "desabilitado: DISPARO_TOKEN vazio")
     yield
 
 

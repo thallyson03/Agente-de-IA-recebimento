@@ -97,7 +97,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
    - `https://SEU_DOMINIO/kommo/etapa` → eventos **Lead adicionado** e **Mudança de etapa**
 3. Preencha `ETAPAS_IA` com os `status_id` das colunas que a IA atende e faça uma carga inicial
    dos leads que já estão nelas.
-4. Importe a base de cobrança (`Cpf`, `NomeCliente`, `ContatoCliente`, `Credito`, `SaldoGeral`,
+4. No Coolify, `DISPARO_TOKEN` precisa estar preenchido, com Runtime em **Available in the container**.
+   Depois de alterar a variável, faça um novo deploy. Se o token tiver `$`, marque a interpolação como literal.
+   Importe a base de cobrança (`Cpf`, `NomeCliente`, `ContatoCliente`, `Credito`, `SaldoGeral`,
    `Atraso`, `VenctoMaisAtrasado`, `NomeProduto`):
    pela tela `https://SEU_DOMINIO/importar`, com o `DISPARO_TOKEN` e o arquivo `.xlsx` ou `.csv`.
    A API continua em `POST /carteira` com `Authorization: Bearer DISPARO_TOKEN` e o arquivo no campo `arquivo`.
