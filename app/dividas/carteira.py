@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import zipfile
 from datetime import date, datetime, timedelta
@@ -11,6 +12,8 @@ from xml.etree import ElementTree as ET
 from sqlalchemy import delete, func, select
 
 from app import db
+
+log = logging.getLogger("carteira")
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 EXCEL_EPOCH = date(1899, 12, 30)
@@ -51,6 +54,21 @@ def normalizar_telefone(valor: str | None) -> str:
     if len(digitos) >= 10:
         return digitos[-10:]
     return digitos
+
+
+def chave_telefone(valor: str | None) -> str:
+    """DDD + os 8 últimos dígitos, para o nono dígito não impedir o vínculo."""
+    digitos = normalizar_telefone(valor)
+    if len(digitos) >= 10:
+        return digitos[:2] + digitos[-8:]
+    return digitos
+
+
+def mascarar_telefone(valor: str | None) -> str:
+    digitos = normalizar_telefone(valor)
+    if len(digitos) < 6:
+        return "*" * len(digitos)
+    return digitos[:2] + "*" * (len(digitos) - 6) + digitos[-4:]
 
 
 def _chave(nome: str) -> str:
@@ -275,24 +293,48 @@ def cliente_por_lead(lead_id: int) -> db.ClienteCarteira | None:
 
 
 def vincular_por_telefones(lead_id: int, telefones: list[str]) -> db.ClienteCarteira | None:
-    alvos = {normalizar_telefone(t) for t in telefones if normalizar_telefone(t)}
+    alvos = {chave_telefone(t) for t in telefones if chave_telefone(t)}
+    mascarados = [mascarar_telefone(t) for t in telefones if mascarar_telefone(t)]
     if not alvos:
+        log.warning("lead %s: contato da Kommo sem telefone para cruzar com a carteira", lead_id)
         return None
     with db.Sessao() as s:
         ja = s.scalar(select(db.ClienteCarteira).where(db.ClienteCarteira.lead_id == lead_id))
         if ja:
             return ja
+        clientes = list(s.scalars(select(db.ClienteCarteira)).all())
         achados = [
-            c for c in s.scalars(select(db.ClienteCarteira)).all()
-            if c.telefone and c.telefone in alvos
+            c for c in clientes
+            if c.telefone and chave_telefone(c.telefone) in alvos
         ]
         if len(achados) != 1:
+            finais = {chave[-8:] for chave in alvos if len(chave) >= 8}
+            parecidos = [
+                mascarar_telefone(c.telefone)
+                for c in clientes
+                if c.telefone and (
+                    chave_telefone(c.telefone)[:2] in {chave[:2] for chave in alvos}
+                    or c.telefone[-8:] in finais
+                )
+            ]
+            log.warning(
+                "lead %s: telefone da Kommo %s não vinculou (%s candidato(s)); carteira parecida %s",
+                lead_id,
+                mascarados or ["(vazio)"],
+                len(achados),
+                parecidos or ["(nenhum)"],
+            )
             return None
         cliente = achados[0]
         cliente.lead_id = lead_id
         cliente.atualizado_em = db.agora()
         s.commit()
         s.refresh(cliente)
+        log.info(
+            "lead %s: vinculado à carteira pelo telefone %s",
+            lead_id,
+            mascarar_telefone(cliente.telefone),
+        )
         return cliente
 
 

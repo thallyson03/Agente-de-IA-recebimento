@@ -416,6 +416,26 @@ def test_importa_carteira_e_confere_cpf_do_lead():
     assert len(dividas) == 1 and dividas[0].contrato == "CT-99"
 
 
+def test_vincula_telefone_sem_nono_digito_e_mascara_log():
+    from app.dividas.carteira import (
+        chave_telefone,
+        importar_registros,
+        mascarar_telefone,
+        vincular_por_telefones,
+    )
+
+    assert chave_telefone("+55 91 99999-0000") == chave_telefone("9199990000")
+    assert mascarar_telefone("(91) 9 9999-0000") == "91*****0000"
+    importar_registros([{
+        "cpf": "11122233344", "nome": "Cliente Planilha", "telefone": "(91) 9 9999-0000",
+        "contrato": "CT-99", "descricao": "GIRO GRUPO",
+        "valor_original": 100, "valor_atualizado": 100,
+        "dias_atraso": 10, "vencimento_original": "2026-01-01",
+    }])
+    assert vincular_por_telefones(90, ["81988887777"]) is None
+    assert vincular_por_telefones(91, ["9199990000"]).cpf == "11122233344"
+
+
 def test_token_jwt_hs256(monkeypatch):
     import jwt as pyjwt
     from app.config import settings

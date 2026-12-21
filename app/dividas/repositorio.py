@@ -3,11 +3,14 @@
 Com a base importada, identidade e dívidas saem do banco.
 Sem base, permanece o exemplo local para desenvolvimento.
 """
+import logging
 from dataclasses import dataclass
 from uuid import uuid4
 
 from app.dividas import carteira
 from app.kommo.cliente import kommo
+
+log = logging.getLogger("carteira")
 
 
 @dataclass
@@ -29,6 +32,7 @@ async def vincular_lead(lead_id: int) -> bool:
     try:
         telefones = await kommo.telefones_do_lead(lead_id)
     except Exception:
+        log.exception("lead %s: falha ao ler o telefone do contato na Kommo", lead_id)
         return False
     return carteira.vincular_por_telefones(lead_id, telefones) is not None
 
