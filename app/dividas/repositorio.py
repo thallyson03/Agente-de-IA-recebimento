@@ -1,10 +1,13 @@
-"""Ponte com o sistema onde as dívidas e acordos realmente vivem (core de cobrança).
+"""Ponte com a carteira de cobrança.
 
-Tudo aqui é STUB com dados de exemplo. Substitua pelas consultas reais
-(banco do sistema de crédito, API interna, planilha, etc.).
+Com a base importada, identidade e dívidas saem do banco.
+Sem base, permanece o exemplo local para desenvolvimento.
 """
 from dataclasses import dataclass
 from uuid import uuid4
+
+from app.dividas import carteira
+from app.kommo.cliente import kommo
 
 
 @dataclass
@@ -17,17 +20,48 @@ class Divida:
     vencimento_original: str
 
 
+async def vincular_lead(lead_id: int) -> bool:
+    """Liga o lead da Kommo ao cliente da carteira pelo telefone. Sem carteira, não bloqueia."""
+    if not carteira.carteira_ativa():
+        return True
+    if carteira.cliente_por_lead(lead_id):
+        return True
+    try:
+        telefones = await kommo.telefones_do_lead(lead_id)
+    except Exception:
+        return False
+    return carteira.vincular_por_telefones(lead_id, telefones) is not None
+
+
 async def verificar_identidade(lead_id: int, cpf_informado: str) -> bool:
     """Compara o CPF informado pelo cliente com o do cadastro do devedor.
 
     Nunca revele dados da dívida antes disso: o número pode não ser do devedor.
     """
-    cpf = "".join(ch for ch in cpf_informado if ch.isdigit())
-    return cpf == "12345678909"  # STUB
+    cpf = carteira.normalizar_cpf(cpf_informado)
+    if carteira.carteira_ativa():
+        if not await vincular_lead(lead_id):
+            return False
+        cliente = carteira.cliente_por_lead(lead_id)
+        return bool(cliente and cliente.cpf == cpf)
+    return cpf == "12345678909"
 
 
 async def buscar_dividas(lead_id: int) -> list[Divida]:
-    return [  # STUB
+    if carteira.carteira_ativa():
+        if not await vincular_lead(lead_id):
+            return []
+        cliente = carteira.cliente_por_lead(lead_id)
+        if not cliente:
+            return []
+        return [
+            Divida(
+                d.contrato, d.descricao, d.valor_original, d.valor_atualizado,
+                d.dias_atraso, d.vencimento_original,
+            )
+            for d in carteira.dividas_do_cpf(cliente.cpf)
+        ]
+    return [
         Divida("CT-0001", "Empréstimo pessoal", 1200.00, 1530.40, 95, "2026-09-12"),
     ]
 

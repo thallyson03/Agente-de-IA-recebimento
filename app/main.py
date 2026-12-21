@@ -5,17 +5,23 @@ Endpoints:
   POST /kommo/etapa     -> webhook: "Lead adicionado" / "Mudança de etapa"
   POST /kommo/agente    -> URL configurada no bloco "Agente IA" do Salesbot
   POST /disparo         -> inicia conversa com um lead (mensagem ou template)
+  POST /carteira        -> importa a base de clientes a cobrar
+  GET  /carteira        -> totais da base importada
+  GET  /importar        -> tela para enviar a planilha
   GET  /saude
 """
 import hmac
 import logging
+from pathlib import Path
 
 from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 
 from app import db, orquestrador
 from app.diretrizes.consulta import garantir_codigos_ausentes, semear_se_vazio
+from app.dividas import carteira
 from app.config import settings
 from app.kommo.auth import token_valido
 from app.kommo.webhooks import ler_etapas, ler_mensagem
@@ -33,6 +39,7 @@ async def ciclo_de_vida(_app: FastAPI):
 
 
 app = FastAPI(title="Agente de cobrança", lifespan=ciclo_de_vida)
+PAGINA_IMPORTAR = Path(__file__).parent / "static" / "importar.html"
 
 
 async def _corpo(request: Request) -> dict:
@@ -117,6 +124,54 @@ async def disparo(request: Request):
         return await orquestrador.iniciar_contato(lead_id)
     except orquestrador.DisparoRecusado as e:
         raise HTTPException(e.status, e.motivo)
+
+
+def _exigir_disparo(request: Request) -> None:
+    if not settings.disparo_token:
+        raise HTTPException(503, "disparo desabilitado")
+    if not _bearer_ok(request.headers.get("authorization", "")):
+        raise HTTPException(401, "token inválido")
+
+
+@app.post("/carteira")
+async def importar_carteira(request: Request):
+    """Importa a planilha (xlsx/csv) ou um JSON com a lista de clientes."""
+    _exigir_disparo(request)
+    try:
+        tipo = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" in tipo:
+            form = await request.form()
+            arquivo = form.get("arquivo") or form.get("file")
+            if arquivo is None or not getattr(arquivo, "filename", ""):
+                raise ValueError("envie o arquivo no campo arquivo")
+            registros = carteira.ler_arquivo(arquivo.filename, await arquivo.read())
+        else:
+            corpo = await request.json()
+            if isinstance(corpo, dict) and "linhas" in corpo:
+                registros = carteira.linhas_para_registros(corpo["linhas"])
+            elif isinstance(corpo, list):
+                registros = corpo
+            else:
+                raise ValueError("envie um arquivo ou a lista de clientes")
+        return carteira.importar_registros(registros)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/carteira")
+def ver_carteira(request: Request):
+    _exigir_disparo(request)
+    return carteira.resumo()
+
+
+@app.get("/")
+def raiz():
+    return RedirectResponse("/importar")
+
+
+@app.get("/importar")
+def pagina_importar():
+    return FileResponse(PAGINA_IMPORTAR)
 
 
 @app.get("/saude")

@@ -15,6 +15,7 @@ from app import db
 from app.agente import agente
 from app.config import lista, settings
 from app.diretrizes.consulta import texto_vigente
+from app.dividas import repositorio
 from app.kommo.cliente import kommo
 from app.kommo.webhooks import MensagemRecebida, MudancaEtapa
 
@@ -94,6 +95,9 @@ async def receber_mensagem(m: MensagemRecebida) -> None:
             "(confira ETAPAS_IA; inclua o status_id da coluna atual)",
             m.lead_id,
         )
+        return
+    if not await repositorio.vincular_lead(m.lead_id):
+        log.warning("lead %s: fora da carteira de cobrança (telefone não encontrado na base)", m.lead_id)
         return
     _marcar_entrada(m)
     with db.Sessao() as s:
@@ -256,6 +260,8 @@ async def iniciar_contato(lead_id: int) -> dict:
         raise DisparoRecusado("já existe um disparo em andamento para este lead")
     if settings.tag_humano in await kommo.tags_do_lead(lead_id):
         raise DisparoRecusado("lead em atendimento humano")
+    if not await repositorio.vincular_lead(lead_id):
+        raise DisparoRecusado("lead fora da carteira de cobrança")
 
     desde = int((db.agora() - timedelta(hours=settings.janela_whatsapp_horas)).timestamp())
     remota = await kommo.cliente_escreveu_na_janela(lead_id, desde)

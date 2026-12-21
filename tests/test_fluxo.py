@@ -19,6 +19,32 @@ db.criar_tabelas()
 DIV = Divida("CT-1", "teste", 1000, 1500, 95, "2026-09-01")
 
 
+def _semear_carteira_teste():
+    from app.dividas.carteira import importar_registros
+
+    importar_registros([
+        {
+            "cpf": "12345678909", "nome": "Cliente Teste", "telefone": "11999999999",
+            "contrato": "CT-0001", "descricao": "Empréstimo pessoal",
+            "valor_original": 1200.00, "valor_atualizado": 1530.40,
+            "dias_atraso": 95, "vencimento_original": "2026-09-12",
+        },
+        {
+            "cpf": "98765432100", "nome": "Cliente Dois", "telefone": "11988888888",
+            "contrato": "CT-0001", "descricao": "Empréstimo pessoal",
+            "valor_original": 1200.00, "valor_atualizado": 1530.40,
+            "dias_atraso": 95, "vencimento_original": "2026-09-12",
+        },
+    ])
+    with db.Sessao() as s:
+        s.get(db.ClienteCarteira, "12345678909").lead_id = 1
+        s.get(db.ClienteCarteira, "98765432100").lead_id = 7
+        s.commit()
+
+
+_semear_carteira_teste()
+
+
 def test_regras_limites():
     assert regras.simular(DIV, 30, 1)["ok"] is False          # faixa 91-180 permite até 25%
     r = regras.simular(DIV, 25, 10)
@@ -112,10 +138,14 @@ def _silenciar_kommo(monkeypatch, janela=False):
     async def consulta_janela(lead_id, desde):
         return janela
 
+    async def na_carteira(lead_id):
+        return True
+
     monkeypatch.setattr(orquestrador.kommo, "iniciar_salesbot", bot)
     monkeypatch.setattr(orquestrador.kommo, "tags_do_lead", tags)
     monkeypatch.setattr(orquestrador.kommo, "nota", nota)
     monkeypatch.setattr(orquestrador.kommo, "cliente_escreveu_na_janela", consulta_janela)
+    monkeypatch.setattr(orquestrador.repositorio, "vincular_lead", na_carteira)
     return chamadas
 
 
@@ -218,6 +248,11 @@ def test_webhook_grava_horario_da_mensagem_do_cliente(monkeypatch):
         return True
 
     monkeypatch.setattr(orquestrador, "sincronizar_lead_da_kommo", sync_ok)
+
+    async def na_carteira(lead_id):
+        return True
+
+    monkeypatch.setattr(orquestrador.repositorio, "vincular_lead", na_carteira)
     _lead(90)
     from app.kommo.webhooks import MensagemRecebida
     asyncio.run(orquestrador.receber_mensagem(
@@ -250,6 +285,19 @@ def test_responder_no_chat_envia_json_do_widget(monkeypatch):
             "data": {"acao": "nada", "resposta": "", "tem_resposta": "0"},
         }),
     ]
+
+
+def test_tela_de_importacao():
+    from app import main
+
+    with TestClient(main.app) as c:
+        raiz = c.get("/", follow_redirects=False)
+        assert raiz.status_code in (302, 307)
+        assert raiz.headers["location"] == "/importar"
+        pagina = c.get("/importar")
+        assert pagina.status_code == 200
+        assert "Importar base de clientes" in pagina.text
+        assert 'id="arquivo"' in pagina.text
 
 
 def test_disparo_exige_token(monkeypatch):
@@ -339,6 +387,33 @@ def test_ferramentas_openai_e_historico_misto():
     assert n[1]["role"] == "assistant" and n[1]["tool_calls"][0]["id"] == "t1"
     assert n[2]["role"] == "tool" and n[2]["tool_call_id"] == "t1"
     assert n[2]["name"] == "verificar_identidade"  # Groq gpt-oss exige name no role=tool
+
+
+def test_importa_carteira_e_confere_cpf_do_lead():
+    from app.dividas.carteira import linhas_para_registros, normalizar_telefone
+    from app.dividas import repositorio
+
+    linhas = [
+        ["Cpf", "NomeCliente", "ContatoCliente", "Credito", "NomeProduto",
+         "ValorAutorizado", "SaldoGeral", "Atraso", "VenctoMaisAtrasado"],
+        ["11122233344", "Cliente Planilha", "(91) 9 9999-0000", "CT-99", "GIRO GRUPO",
+         "4414.26", "5693.78", "354", "46003"],
+    ]
+    regs = linhas_para_registros(linhas)
+    assert regs[0]["cpf"] == "11122233344"
+    assert regs[0]["telefone"] == normalizar_telefone("91999990000")
+    assert regs[0]["contrato"] == "CT-99"
+    assert regs[0]["valor_atualizado"] == 5693.78
+    assert regs[0]["dias_atraso"] == 354
+    assert regs[0]["vencimento_original"] == "2025-12-12"
+
+    from app.dividas.carteira import importar_registros, vincular_por_telefones
+    importar_registros(regs)
+    assert vincular_por_telefones(55, ["5591999990000"]).cpf == "11122233344"
+    assert asyncio.run(repositorio.verificar_identidade(55, "111.222.333-44")) is True
+    assert asyncio.run(repositorio.verificar_identidade(55, "12345678909")) is False
+    dividas = asyncio.run(repositorio.buscar_dividas(55))
+    assert len(dividas) == 1 and dividas[0].contrato == "CT-99"
 
 
 def test_token_jwt_hs256(monkeypatch):

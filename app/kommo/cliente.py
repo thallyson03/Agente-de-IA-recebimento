@@ -29,6 +29,26 @@ class Kommo:
         lead = await self.lead(lead_id)
         return [t["name"] for t in lead.get("_embedded", {}).get("tags", [])]
 
+    async def telefones_do_lead(self, lead_id: int) -> list[str]:
+        """Telefones dos contatos ligados ao lead, para cruzar com a carteira."""
+        lead = await self.lead(lead_id)
+        telefones: list[str] = []
+        for contato in lead.get("_embedded", {}).get("contacts", []) or []:
+            cid = contato.get("id")
+            if not cid:
+                continue
+            r = await self._req("GET", f"/api/v4/contacts/{cid}")
+            dados = r.json()
+            for campo in dados.get("custom_fields_values") or []:
+                codigo = (campo.get("field_code") or "").upper()
+                nome = (campo.get("field_name") or "").lower()
+                if codigo != "PHONE" and "phone" not in nome and "telefone" not in nome and "celular" not in nome:
+                    continue
+                for item in campo.get("values") or []:
+                    if item.get("value"):
+                        telefones.append(str(item["value"]))
+        return telefones
+
     # ---------- Salesbot ----------
     async def iniciar_salesbot(self, lead_id: int, bot_id: int | None = None) -> None:
         """Dispara um Salesbot no lead. Documentação: POST /api/v4/bots/{id}/run."""

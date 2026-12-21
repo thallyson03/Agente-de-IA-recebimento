@@ -104,5 +104,30 @@ class Abertura(Base):
     criada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
 
 
+class ClienteCarteira(Base):
+    """Cliente da base de cobrança. O lead da Kommo é vinculado pelo telefone."""
+    __tablename__ = "clientes_carteira"
+    cpf: Mapped[str] = mapped_column(String(11), primary_key=True)
+    nome: Mapped[str] = mapped_column(String(160), default="")
+    telefone: Mapped[str] = mapped_column(String(20), default="", index=True)
+    lead_id: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
+
+
+class DividaCarteira(Base):
+    """Contrato em atraso importado da planilha de cobrança."""
+    __tablename__ = "dividas_carteira"
+    __table_args__ = (UniqueConstraint("cpf", "contrato"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cpf: Mapped[str] = mapped_column(String(11), index=True)
+    contrato: Mapped[str] = mapped_column(String(60))
+    descricao: Mapped[str] = mapped_column(String(160), default="")
+    valor_original: Mapped[float] = mapped_column(Float)
+    valor_atualizado: Mapped[float] = mapped_column(Float)
+    dias_atraso: Mapped[int] = mapped_column(Integer)
+    vencimento_original: Mapped[str] = mapped_column(String(10), default="")
+    atualizado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
+
+
 def criar_tabelas() -> None:
     Base.metadata.create_all(engine)

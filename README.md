@@ -18,8 +18,8 @@ Salesbot → bloco "Agente IA" ──widget_request──► POST /kommo/agente
    ▲                                                │
    │                                                ▼
    │                                       Agente (LLM + ferramentas)
-   │                                         ├─ verificar_identidade
-   │                                         ├─ consultar_dividas      ─► sistema de cobrança
+   │                                         ├─ verificar_identidade    ─► carteira importada
+   │                                         ├─ consultar_dividas      ─► carteira importada
    │                                         ├─ simular_acordo         ─► regras (limites no código)
    │                                         ├─ fechar_acordo          ─► sistema de cobrança
    │                                         └─ transferir_para_humano ─► tag + tarefa na Kommo
@@ -70,7 +70,10 @@ app/
   negociacao/
     regras.py          política de descontos e parcelas por faixa de atraso
   dividas/
-    repositorio.py     STUB: ligue aqui o sistema onde estão as dívidas e os acordos
+    repositorio.py     identidade e dívidas da carteira importada; acordo ainda em stub
+    carteira.py        leitura da planilha e vínculo do lead pelo telefone
+  static/
+    importar.html      tela para enviar a planilha da carteira
 tests/test_fluxo.py    testes sem rede
 ```
 
@@ -94,9 +97,14 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
    - `https://SEU_DOMINIO/kommo/etapa` → eventos **Lead adicionado** e **Mudança de etapa**
 3. Preencha `ETAPAS_IA` com os `status_id` das colunas que a IA atende e faça uma carga inicial
    dos leads que já estão nelas.
+4. Importe a base de cobrança (`Cpf`, `NomeCliente`, `ContatoCliente`, `Credito`, `SaldoGeral`,
+   `Atraso`, `VenctoMaisAtrasado`, `NomeProduto`):
+   pela tela `https://SEU_DOMINIO/importar`, com o `DISPARO_TOKEN` e o arquivo `.xlsx` ou `.csv`.
+   A API continua em `POST /carteira` com `Authorization: Bearer DISPARO_TOKEN` e o arquivo no campo `arquivo`.
+   O lead da Kommo entra na carteira quando o telefone do contato bate com `ContatoCliente`.
 
 ## Antes de ir para produção (pendências)
-- [ ] Ligar `dividas/repositorio.py` ao sistema real (dívidas, CPF, registro do acordo, Pix/boleto).
+- [ ] Ligar o registro do acordo, Pix e boleto ao sistema real. A carteira já sai da planilha importada.
 - [ ] Validar as faixas de `regras.py` com a área de cobrança.
 - [ ] Revisar `prompt.py` com o jurídico (CDC art. 42, LGPD, horários de cobrança).
 - [ ] Confirmar nomes dos campos dos webhooks e o endpoint `salesbot/run` no primeiro teste real

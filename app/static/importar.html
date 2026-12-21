@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Importar carteira · Agente de cobrança</title>
+  <style>
+    :root {
+      --fundo: #f4f1ea;
+      --tinta: #1c2b24;
+      --suave: #5d6b64;
+      --linha: #d9d2c5;
+      --cartao: #fffdf8;
+      --verde: #1f6b4a;
+      --verde-escuro: #164e36;
+      --erro: #9b2c2c;
+      --ok: #1f6b4a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", sans-serif;
+      color: var(--tinta);
+      background:
+        radial-gradient(circle at top left, #e7efe8, transparent 32%),
+        var(--fundo);
+    }
+    main {
+      width: min(720px, calc(100% - 32px));
+      margin: 48px auto;
+    }
+    header { margin-bottom: 24px; }
+    .marca {
+      margin: 0 0 8px;
+      color: var(--verde);
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+    h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; }
+    .intro { margin: 0; color: var(--suave); line-height: 1.5; }
+    section {
+      background: var(--cartao);
+      border: 1px solid var(--linha);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 10px 30px rgba(28, 43, 36, 0.06);
+    }
+    label { display: block; margin: 0 0 8px; font-weight: 650; }
+    input[type="password"], input[type="file"] {
+      width: 100%;
+      margin-bottom: 18px;
+      padding: 12px 14px;
+      border: 1px solid var(--linha);
+      border-radius: 10px;
+      background: white;
+      font: inherit;
+    }
+    .ajuda { margin: -8px 0 18px; color: var(--suave); font-size: 14px; line-height: 1.45; }
+    button {
+      width: 100%;
+      border: 0;
+      border-radius: 10px;
+      padding: 13px 16px;
+      background: var(--verde);
+      color: white;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: var(--verde-escuro); }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .totais {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .totais div {
+      background: var(--cartao);
+      border: 1px solid var(--linha);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .totais span { display: block; color: var(--suave); font-size: 13px; }
+    .totais strong { font-size: 24px; }
+    #status {
+      min-height: 24px;
+      margin: 16px 0 0;
+      font-weight: 650;
+    }
+    #status.erro { color: var(--erro); }
+    #status.ok { color: var(--ok); }
+    @media (max-width: 640px) {
+      main { margin: 24px auto; }
+      h1 { font-size: 26px; }
+      .totais { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="marca">Agente de cobrança</p>
+      <h1>Importar base de clientes</h1>
+      <p class="intro">Envie a planilha de cobrança. A identidade e as dívidas passam a sair dessa base, e o lead da Kommo é ligado pelo telefone do contato.</p>
+    </header>
+
+    <section>
+      <form id="formulario">
+        <label for="token">Token de importação</label>
+        <input id="token" name="token" type="password" autocomplete="off" required>
+        <p class="ajuda">Use o mesmo valor de <strong>DISPARO_TOKEN</strong>. Ele fica só nesta sessão do navegador.</p>
+
+        <label for="arquivo">Planilha</label>
+        <input id="arquivo" name="arquivo" type="file" accept=".xlsx,.csv" required>
+        <p class="ajuda">Colunas esperadas: Cpf, NomeCliente, ContatoCliente, Credito, NomeProduto, ValorAutorizado, SaldoGeral, Atraso e VenctoMaisAtrasado.</p>
+
+        <button id="enviar" type="submit">Importar planilha</button>
+      </form>
+      <p id="status" role="status"></p>
+    </section>
+
+    <div class="totais" aria-live="polite">
+      <div><span>Clientes</span><strong id="clientes">—</strong></div>
+      <div><span>Dívidas</span><strong id="dividas">—</strong></div>
+      <div><span>Leads vinculados</span><strong id="vinculados">—</strong></div>
+    </div>
+  </main>
+  <script>
+    const tokenEl = document.getElementById("token");
+    const arquivoEl = document.getElementById("arquivo");
+    const statusEl = document.getElementById("status");
+    const botao = document.getElementById("enviar");
+    const salvo = sessionStorage.getItem("disparo_token");
+    if (salvo) tokenEl.value = salvo;
+
+    function mostrar(texto, tipo) {
+      statusEl.textContent = texto;
+      statusEl.className = tipo || "";
+    }
+
+    function pintarTotais(dados) {
+      document.getElementById("clientes").textContent = dados.clientes;
+      document.getElementById("dividas").textContent = dados.dividas;
+      document.getElementById("vinculados").textContent = dados.vinculados;
+    }
+
+    async function carregarTotais() {
+      const token = tokenEl.value.trim();
+      if (!token) return;
+      const resp = await fetch("/carteira", { headers: { Authorization: "Bearer " + token } });
+      if (!resp.ok) return;
+      pintarTotais(await resp.json());
+    }
+
+    tokenEl.addEventListener("change", carregarTotais);
+    carregarTotais();
+
+    document.getElementById("formulario").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      const token = tokenEl.value.trim();
+      const arquivo = arquivoEl.files[0];
+      if (!token || !arquivo) {
+        mostrar("Informe o token e a planilha.", "erro");
+        return;
+      }
+      sessionStorage.setItem("disparo_token", token);
+      const corpo = new FormData();
+      corpo.append("arquivo", arquivo);
+      botao.disabled = true;
+      mostrar("Importando…");
+      try {
+        const resp = await fetch("/carteira", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + token },
+          body: corpo,
+        });
+        const dados = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const detalhe = typeof dados.detail === "string" ? dados.detail : "Não foi possível importar.";
+          mostrar(detalhe, "erro");
+          return;
+        }
+        await carregarTotais();
+        mostrar("Base importada: " + dados.importados + " contrato(s).", "ok");
+      } catch (erro) {
+        mostrar("Falha de rede ao importar.", "erro");
+      } finally {
+        botao.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
