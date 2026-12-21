@@ -27,7 +27,7 @@ services:
       SIMULACAO_API_URL: ${SIMULACAO_API_URL:-}
       DIRETRIZES_MAX_CHUNKS: ${DIRETRIZES_MAX_CHUNKS:-8}
       DATABASE_URL: ${DATABASE_URL:-sqlite:////data/agente.db}
-      AGRUPAMENTO_SEGUNDOS: ${AGRUPAMENTO_SEGUNDOS:-3}
+      AGRUPAMENTO_SEGUNDOS: ${AGRUPAMENTO_SEGUNDOS:-8}
     volumes:
       - agente-dados:/data
 

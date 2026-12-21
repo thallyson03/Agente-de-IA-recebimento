@@ -11,7 +11,7 @@ Cliente (WhatsApp)
    ▼
 Kommo ──webhook "Mensagem recebida"──► POST /kommo/mensagem
    ▲                                     │  filtra canal, etapa e tag "atendimento-humano"
-   │                                     │  agrupa mensagens seguidas (3 s)
+   │                                     │  agrupa mensagens seguidas (8 s)
    │◄──── POST /api/v2/salesbot/run ─────┘
    │
 Salesbot → bloco "Agente IA" ──widget_request──► POST /kommo/agente

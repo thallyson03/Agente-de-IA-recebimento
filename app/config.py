@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # Infra
     database_url: str = "sqlite:///./agente.db"
-    agrupamento_segundos: float = 3.0     # espera para juntar mensagens seguidas
+    agrupamento_segundos: float = 8.0     # espera para juntar mensagens seguidas
     execucao_timeout_segundos: int = 90   # libera o lead se o bot não chamar de volta
     janela_whatsapp_horas: int = 24
 
