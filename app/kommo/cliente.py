@@ -109,6 +109,14 @@ class Kommo:
             dados["pipeline_id"] = pipeline_id
         await self._req("PATCH", "/api/v4/leads", json=[dados])
 
+    async def gravar_campo(self, lead_id: int, field_id: int, valor) -> None:
+        if not field_id:
+            return
+        await self._req("PATCH", "/api/v4/leads", json=[{
+            "id": lead_id,
+            "custom_fields_values": [{"field_id": field_id, "values": [{"value": valor}]}],
+        }])
+
     async def nota(self, lead_id: int, texto: str) -> None:
         await self._req("POST", f"/api/v4/leads/{lead_id}/notes",
                         json=[{"note_type": "common", "params": {"text": texto}}])

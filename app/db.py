@@ -5,7 +5,7 @@ Começa em SQLite; em produção troque DATABASE_URL para Postgres
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from app.config import settings
@@ -51,6 +51,7 @@ class Conversa(Base):
     historico: Mapped[list] = mapped_column(JSON, default=list)
     identidade_verificada: Mapped[bool] = mapped_column(Boolean, default=False)
     tentativas_identidade: Mapped[int] = mapped_column(Integer, default=0)
+    estado_funil: Mapped[dict] = mapped_column(JSON, default=dict)
     atualizada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
 
 
@@ -131,3 +132,9 @@ class DividaCarteira(Base):
 
 def criar_tabelas() -> None:
     Base.metadata.create_all(engine)
+    if "conversas" not in inspect(engine).get_table_names():
+        return
+    colunas = {c["name"] for c in inspect(engine).get_columns("conversas")}
+    if "estado_funil" not in colunas:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE conversas ADD COLUMN estado_funil JSON"))

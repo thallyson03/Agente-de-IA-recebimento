@@ -37,7 +37,8 @@ Kommo ──webhook "Lead adicionado / Mudança de etapa"──► POST /kommo/e
 2. **Identidade antes da dívida.** Nenhum dado é revelado antes de confirmar o CPF.
 3. **Transbordo claro.** Contestação, pedido de humano, Procon/advogado, situação delicada ou erro
    geram a tag `atendimento-humano`, uma nota e uma tarefa, e a IA para de responder aquele lead.
-4. **O funil manda.** A IA atende só os leads nas colunas configuradas. Para tirar um lead da IA,
+4. **O funil manda.** A IA atende só os leads nas colunas configuradas. A coluna muda pelo
+   estado comprovado da conversa; a IA só registra sinais. Para tirar um lead da IA,
    mova-o de coluna ou coloque a tag.
 5. **Tudo registrado.** Histórico por lead, propostas e acordos no banco, nota no lead quando fecha.
 
@@ -72,6 +73,7 @@ app/
   dividas/
     repositorio.py     identidade e dívidas da carteira importada; acordo ainda em stub
     carteira.py        leitura da planilha e vínculo do lead pelo telefone
+  funil/               estado comprovado e movimentação das colunas
   static/
     importar.html      tela para enviar a planilha da carteira
 tests/test_fluxo.py    testes sem rede
@@ -97,6 +99,10 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
    - `https://SEU_DOMINIO/kommo/etapa` → eventos **Lead adicionado** e **Mudança de etapa**
 3. Preencha `ETAPAS_IA` com os `status_id` das colunas que a IA atende e faça uma carga inicial
    dos leads que já estão nelas.
+   Para o agente mover o funil, preencha também `PIPELINE_ID`, `ETAPA_INTENCAO_REGULARIZAR`,
+   `ETAPA_IDENTIFICACAO_INTERESSE`, `ETAPA_EM_CONTRATO` e `ETAPA_NEGOCIACAO_ACORDADA`.
+   A assinatura do contrato entra por `POST /contrato/assinado` com o `DISPARO_TOKEN`.
+   Inclua essas colunas em `ETAPAS_IA` enquanto a IA ainda deve responder.
 4. No Coolify, `DISPARO_TOKEN` precisa estar preenchido, com Runtime em **Available in the container**.
    Depois de alterar a variável, faça um novo deploy. Se o token tiver `$`, marque a interpolação como literal.
    Importe a base de cobrança (`Cpf`, `NomeCliente`, `ContatoCliente`, `Credito`, `SaldoGeral`,

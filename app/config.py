@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     etapas_ia: str = ""                  # IDs das colunas (status_id) atendidas pela IA, separados por vírgula
     tag_humano: str = "atendimento-humano"
     tarefa_responsavel_id: int | None = None  # usuário que recebe as tarefas de transbordo
+    pipeline_id: int = 0
+    etapa_intencao_regularizar: int = 0
+    etapa_identificacao_interesse: int = 0
+    etapa_em_contrato: int = 0
+    etapa_negociacao_acordada: int = 0
+    campo_data_pg_entrada: int = 0       # field_id do campo "Data pg entrada" na Kommo
 
     @field_validator("tarefa_responsavel_id", mode="before")
     @classmethod
@@ -28,6 +34,21 @@ class Settings(BaseSettings):
     @field_validator("kommo_bot_template_id", mode="before")
     @classmethod
     def template_vazio(cls, valor):
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
+            return 0
+        return valor
+
+    @field_validator(
+        "pipeline_id",
+        "etapa_intencao_regularizar",
+        "etapa_identificacao_interesse",
+        "etapa_em_contrato",
+        "etapa_negociacao_acordada",
+        "campo_data_pg_entrada",
+        mode="before",
+    )
+    @classmethod
+    def id_vazio(cls, valor):
         if valor is None or (isinstance(valor, str) and not valor.strip()):
             return 0
         return valor

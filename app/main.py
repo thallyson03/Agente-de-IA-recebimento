@@ -7,6 +7,7 @@ Endpoints:
   POST /disparo         -> inicia conversa com um lead (mensagem ou template)
   POST /carteira        -> importa a base de clientes a cobrar
   GET  /carteira        -> totais da base importada
+  POST /contrato/assinado -> confirma assinatura e move o funil
   GET  /importar        -> tela para enviar a planilha
   GET  /saude
 """
@@ -132,6 +133,19 @@ def _exigir_disparo(request: Request) -> None:
         raise HTTPException(503, "disparo desabilitado")
     if not _bearer_ok(request.headers.get("authorization", "")):
         raise HTTPException(401, "token inválido")
+
+
+@app.post("/contrato/assinado")
+async def contrato_assinado(request: Request):
+    """Confirmação da plataforma de assinatura. A palavra do cliente não move o lead."""
+    _exigir_disparo(request)
+    try:
+        corpo = await request.json()
+        lead_id = int(corpo["lead_id"])
+    except Exception:
+        raise HTTPException(400, "lead_id ausente")
+    origem = str(corpo.get("origem") or "sistema de assinatura")
+    return await orquestrador.confirmar_assinatura(lead_id, origem)
 
 
 @app.post("/carteira")

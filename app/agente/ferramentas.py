@@ -5,6 +5,8 @@ from uuid import uuid4
 from app import db
 from app.diretrizes.consulta import consultar as consultar_diretrizes
 from app.dividas import repositorio
+from app.funil import maquina, sinais
+from app.funil.regras import EstadoFunil
 from app.negociacao.simulacao import SimulacaoIndisponivel, obter_simulador
 
 _CAMPOS_PROPOSTA = (
@@ -76,15 +78,21 @@ FERRAMENTAS = [
             "required": ["motivo"],
         },
     },
+    sinais.FERRAMENTA_REGISTRAR_SINAL,
 ]
 
 
 class Contexto:
     """Estado de um turno: quem é o lead e o que as ferramentas decidiram."""
 
-    def __init__(self, lead_id: int, conversa: db.Conversa):
+    def __init__(self, lead_id: int, conversa: db.Conversa, mensagens_cliente: list[str] | None = None,
+                 estado: EstadoFunil | None = None):
         self.lead_id = lead_id
         self.conversa = conversa
+        self.mensagens_cliente = list(mensagens_cliente or [])
+        self.estado = estado or EstadoFunil.de_dict(getattr(conversa, "estado_funil", None))
+        if conversa.identidade_verificada:
+            self.estado.identidade_confirmada = True
         self.transferir_motivo: str | None = None
         self.acordo_fechado: dict | None = None
 
@@ -94,6 +102,7 @@ async def executar(nome: str, entrada: dict, ctx: Contexto) -> str:
         resultado = await _executar(nome, entrada, ctx)
     except Exception as e:  # a IA recebe o erro e decide (ex.: transferir)
         resultado = {"ok": False, "erro": f"falha interna: {e.__class__.__name__}"}
+    maquina.aplicar_ferramenta(ctx.estado, nome, resultado)
     return json.dumps(resultado, ensure_ascii=False, default=str)
 
 
@@ -115,6 +124,14 @@ async def _executar(nome: str, entrada: dict, ctx: Contexto) -> dict:
     if nome == "transferir_para_humano":
         ctx.transferir_motivo = entrada.get("motivo", "")
         return {"ok": True}
+
+    if nome == "registrar_sinal":
+        sinal = str(entrada.get("sinal") or "")
+        evidencia = str(entrada.get("evidencia") or "")
+        if sinal in sinais.SINAIS_VALIDOS and sinais.evidencia_valida(evidencia, ctx.mensagens_cliente):
+            maquina.aplicar_sinal(ctx.estado, sinal, evidencia)
+            return {"ok": True}
+        return {"ok": False, "erro": "evidência não encontrada nas mensagens do cliente"}
 
     if not conv.identidade_verificada:
         return {"ok": False, "erro": "identidade não verificada"}

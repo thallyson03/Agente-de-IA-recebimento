@@ -13,6 +13,8 @@ from app import db
 from app.agente.ferramentas import FERRAMENTAS, Contexto, executar
 from app.agente.prompt import montar_prompt
 from app.config import settings
+from app.funil import estado as estado_funil
+from app.funil import maquina, sinais
 
 cliente_ia = AsyncOpenAI(
     api_key=settings.groq_api_key or "ausente",
@@ -165,19 +167,29 @@ def _mensagens_api(prompt: str, hist: list) -> list[dict]:
     return [{"role": "system", "content": prompt}, *_normalizar_historico(_cortar_historico(hist))]
 
 
-async def responder(lead_id: int, mensagens_cliente: list[str]) -> Resposta:
+async def responder(lead_id: int, mensagens: list[str]) -> Resposta:
     if not settings.groq_api_key:
         raise RuntimeError("GROQ_API_KEY não configurada")
 
-    texto_cliente = "\n".join(mensagens_cliente)
+    texto_cliente = "\n".join(mensagens)
     prompt = montar_prompt(consulta=texto_cliente)
     with db.Sessao() as s:
         conv = s.get(db.Conversa, lead_id) or db.Conversa(
             lead_id=lead_id, historico=[], identidade_verificada=False, tentativas_identidade=0)
         s.add(conv)
         hist = list(conv.historico or [])
+        falas = [
+            m["content"] for m in hist
+            if m.get("role") == "user" and isinstance(m.get("content"), str)
+        ]
+        falas.extend(mensagens)
         hist.append({"role": "user", "content": texto_cliente})
-        ctx = Contexto(lead_id, conv)
+        estado = estado_funil.carregar(lead_id)
+        for texto in mensagens:
+            sinal = sinais.sinal_direto(texto)
+            if sinal:
+                maquina.aplicar_sinal(estado, sinal, texto)
+        ctx = Contexto(lead_id, conv, falas, estado)
 
         texto_final = ""
         for _ in range(settings.max_iteracoes_ferramentas):
@@ -233,6 +245,7 @@ async def responder(lead_id: int, mensagens_cliente: list[str]) -> Resposta:
             ctx.transferir_motivo = ctx.transferir_motivo or "agente excedeu o limite de passos"
 
         conv.historico = _cortar_historico(hist)
+        conv.estado_funil = ctx.estado.para_dict()
         conv.atualizada_em = db.agora()
         s.commit()
 

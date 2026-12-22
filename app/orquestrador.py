@@ -16,6 +16,9 @@ from app.agente import agente
 from app.config import lista, settings
 from app.diretrizes.consulta import texto_vigente
 from app.dividas import repositorio
+from app.funil import config as funil_config
+from app.funil import estado as estado_funil
+from app.funil import maquina
 from app.kommo.cliente import kommo
 from app.kommo.webhooks import MensagemRecebida, MudancaEtapa
 
@@ -193,6 +196,8 @@ async def atender(lead_id: int, mensagem_bot: str, return_url: str) -> None:
 
         if resp.acordo:
             await kommo.nota(lead_id, f"Acordo fechado pela IA: {resp.acordo}")
+            await _gravar_data_pg_entrada(lead_id, resp.acordo)
+        await mover_funil(lead_id)
         if resp.transferir_motivo:
             await kommo.adicionar_tag(lead_id, settings.tag_humano)
             await kommo.nota(lead_id, f"IA transferiu para atendimento humano. Motivo: {resp.transferir_motivo}")
@@ -325,6 +330,59 @@ def _registrar_saida(lead_id: int, texto: str) -> None:
         conv.atualizada_em = db.agora()
         s.add(conv)
         s.commit()
+
+
+def _status_atual(lead_id: int) -> tuple[int | None, int | None]:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, lead_id)
+        if not reg:
+            return None, None
+        return reg.status_id, reg.pipeline_id
+
+
+async def mover_funil(lead_id: int) -> None:
+    """Move a coluna depois da resposta, só com o estado já comprovado."""
+    if not funil_config.configurado():
+        return
+    try:
+        estado = estado_funil.carregar(lead_id)
+        status_id, pipeline_id = _status_atual(lead_id)
+        if status_id is None:
+            dados = await kommo.lead(lead_id)
+            status_id = dados.get("status_id")
+            pipeline_id = dados.get("pipeline_id")
+        resultado = await maquina.avaliar_e_mover(lead_id, estado, status_id, kommo)
+        if resultado.movido and resultado.destino:
+            atualizar_etapa(MudancaEtapa(
+                lead_id=lead_id,
+                pipeline_id=int(pipeline_id or funil_config.pipeline_id() or 0),
+                status_id=funil_config.etapas()[resultado.destino],
+            ))
+    except Exception:
+        log.exception("lead %s: falha ao movimentar o funil", lead_id)
+
+
+async def confirmar_assinatura(lead_id: int, origem: str = "sistema de assinatura") -> dict:
+    estado = estado_funil.carregar(lead_id)
+    maquina.aplicar_contrato_assinado(estado, origem)
+    estado_funil.salvar(lead_id, estado)
+    await mover_funil(lead_id)
+    return {"ok": True, "lead_id": lead_id}
+
+
+async def _gravar_data_pg_entrada(lead_id: int, acordo: dict) -> None:
+    campo = settings.campo_data_pg_entrada
+    data = str(acordo.get("primeiro_vencimento") or "")
+    if not campo or not data:
+        return
+    try:
+        valor = int(datetime.fromisoformat(data).replace(tzinfo=timezone.utc).timestamp())
+    except ValueError:
+        valor = data
+    try:
+        await kommo.gravar_campo(lead_id, campo, valor)
+    except Exception:
+        log.exception("lead %s: campo Data pg entrada não gravado", lead_id)
 
 
 def _tem_pendentes(lead_id: int) -> bool:
