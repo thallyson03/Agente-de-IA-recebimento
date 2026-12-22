@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from app import db
 from app.diretrizes.consulta import consultar as consultar_diretrizes
+from app.agente import conversa as conversa_mod
 from app.dividas import repositorio
 from app.funil import maquina, sinais
 from app.funil.regras import EstadoFunil
@@ -79,6 +80,7 @@ FERRAMENTAS = [
         },
     },
     sinais.FERRAMENTA_REGISTRAR_SINAL,
+    conversa_mod.FERRAMENTA_DIAGNOSTICO,
 ]
 
 
@@ -93,6 +95,7 @@ class Contexto:
         self.estado = estado or EstadoFunil.de_dict(getattr(conversa, "estado_funil", None))
         if conversa.identidade_verificada:
             self.estado.identidade_confirmada = True
+        self.diagnostico = dict(getattr(conversa, "diagnostico", None) or {})
         self.transferir_motivo: str | None = None
         self.acordo_fechado: dict | None = None
 
@@ -125,6 +128,13 @@ async def _executar(nome: str, entrada: dict, ctx: Contexto) -> dict:
         ctx.transferir_motivo = entrada.get("motivo", "")
         return {"ok": True}
 
+    if nome == "registrar_diagnostico":
+        if not conv.identidade_verificada:
+            return {"ok": False, "erro": "identidade não verificada"}
+        ctx.diagnostico = conversa_mod.mesclar_diagnostico(ctx.diagnostico, entrada)
+        conv.diagnostico = dict(ctx.diagnostico)
+        return {"ok": True}
+
     if nome == "registrar_sinal":
         sinal = str(entrada.get("sinal") or "")
         evidencia = str(entrada.get("evidencia") or "")
@@ -148,6 +158,12 @@ async def _executar(nome: str, entrada: dict, ctx: Contexto) -> dict:
         return {"ok": True, "dividas": itens}
 
     if nome == "simular_acordo":
+        erro = conversa_mod.guardar_simulacao({
+            "identidade_confirmada": bool(conv.identidade_verificada),
+            "diagnostico": ctx.diagnostico,
+        })
+        if erro:
+            return erro
         dividas = {d.contrato: d for d in await repositorio.buscar_dividas(ctx.lead_id)}
         divida = dividas.get(entrada["contrato"])
         if not divida:
@@ -170,6 +186,7 @@ async def _executar(nome: str, entrada: dict, ctx: Contexto) -> dict:
                 ))
                 s.commit()
             r["proposta_id"] = pid
+            r["texto_proposta"] = conversa_mod.texto_proposta(r)
         return r
 
     if nome == "fechar_acordo":

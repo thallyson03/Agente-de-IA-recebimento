@@ -10,9 +10,12 @@ from uuid import uuid4
 from openai import AsyncOpenAI
 
 from app import db
+from app.agente import conversa as conversa_mod
 from app.agente.ferramentas import FERRAMENTAS, Contexto, executar
-from app.agente.prompt import montar_prompt
+from app.agente.prompt_v2 import montar_prompt_v2
 from app.config import settings
+from app.dividas import carteira
+from app.funil import config as funil_config
 from app.funil import estado as estado_funil
 from app.funil import maquina, sinais
 
@@ -167,12 +170,37 @@ def _mensagens_api(prompt: str, hist: list) -> list[dict]:
     return [{"role": "system", "content": prompt}, *_normalizar_historico(_cortar_historico(hist))]
 
 
+def _nome_cliente(lead_id: int) -> str | None:
+    cliente = carteira.cliente_por_lead(lead_id)
+    if not cliente or not cliente.nome:
+        return None
+    return cliente.nome.split()[0]
+
+
+def _etapa_funil(lead_id: int) -> str | None:
+    with db.Sessao() as s:
+        reg = s.get(db.LeadAtendido, lead_id)
+        if not reg:
+            return None
+        chave = funil_config.chave_por_status(reg.status_id)
+        return funil_config.NOMES.get(chave) if chave else None
+
+
+def _prompt_atual(lead_id: int, ctx: Contexto, consulta: str) -> str:
+    return montar_prompt_v2(
+        nome_cliente=_nome_cliente(lead_id),
+        etapa=_etapa_funil(lead_id),
+        diagnostico=ctx.diagnostico,
+        identidade_confirmada=bool(ctx.conversa.identidade_verificada),
+        consulta=consulta,
+    )
+
+
 async def responder(lead_id: int, mensagens: list[str]) -> Resposta:
     if not settings.groq_api_key:
         raise RuntimeError("GROQ_API_KEY não configurada")
 
     texto_cliente = "\n".join(mensagens)
-    prompt = montar_prompt(consulta=texto_cliente)
     with db.Sessao() as s:
         conv = s.get(db.Conversa, lead_id) or db.Conversa(
             lead_id=lead_id, historico=[], identidade_verificada=False, tentativas_identidade=0)
@@ -190,11 +218,14 @@ async def responder(lead_id: int, mensagens: list[str]) -> Resposta:
             if sinal:
                 maquina.aplicar_sinal(estado, sinal, texto)
         ctx = Contexto(lead_id, conv, falas, estado)
+        prompt = _prompt_atual(lead_id, ctx, texto_cliente)
 
         texto_final = ""
         for _ in range(settings.max_iteracoes_ferramentas):
+            prompt = _prompt_atual(lead_id, ctx, texto_cliente)
             r = await cliente_ia.chat.completions.create(
                 model=settings.modelo,
+                temperature=settings.modelo_temperatura,
                 max_tokens=1024,
                 messages=_mensagens_api(prompt, hist),
                 tools=_ferramentas_openai(),
@@ -244,8 +275,23 @@ async def responder(lead_id: int, mensagens: list[str]) -> Resposta:
             texto_final = texto_final or MSG_FALLBACK
             ctx.transferir_motivo = ctx.transferir_motivo or "agente excedeu o limite de passos"
 
+        async def reescrever(instrucao: str) -> str:
+            extra = [*hist, {"role": "user", "content": instrucao}]
+            r = await cliente_ia.chat.completions.create(
+                model=settings.modelo,
+                temperature=settings.modelo_temperatura,
+                max_tokens=1024,
+                messages=_mensagens_api(prompt, extra),
+            )
+            return (r.choices[0].message.content or "").strip()
+
+        texto_final = await conversa_mod.revisar_resposta(texto_final or MSG_FALLBACK, reescrever)
+        if hist and hist[-1].get("role") == "assistant" and not hist[-1].get("tool_calls"):
+            hist[-1]["content"] = texto_final
+
         conv.historico = _cortar_historico(hist)
         conv.estado_funil = ctx.estado.para_dict()
+        conv.diagnostico = dict(ctx.diagnostico)
         conv.atualizada_em = db.agora()
         s.commit()
 

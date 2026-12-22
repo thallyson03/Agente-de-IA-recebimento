@@ -52,6 +52,7 @@ class Conversa(Base):
     identidade_verificada: Mapped[bool] = mapped_column(Boolean, default=False)
     tentativas_identidade: Mapped[int] = mapped_column(Integer, default=0)
     estado_funil: Mapped[dict] = mapped_column(JSON, default=dict)
+    diagnostico: Mapped[dict] = mapped_column(JSON, default=dict)
     atualizada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
 
 
@@ -135,6 +136,8 @@ def criar_tabelas() -> None:
     if "conversas" not in inspect(engine).get_table_names():
         return
     colunas = {c["name"] for c in inspect(engine).get_columns("conversas")}
-    if "estado_funil" not in colunas:
+    faltando = [nome for nome in ("estado_funil", "diagnostico") if nome not in colunas]
+    if faltando:
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE conversas ADD COLUMN estado_funil JSON"))
+            for nome in faltando:
+                conn.execute(text(f"ALTER TABLE conversas ADD COLUMN {nome} JSON"))

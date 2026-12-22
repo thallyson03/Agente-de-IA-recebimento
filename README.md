@@ -65,7 +65,9 @@ app/
     webhooks.py        leitura dos webhooks (form-urlencoded)
     auth.py            validação do JWT do widget
   agente/
-    prompt.py          instruções do agente (tom, regras, compliance)
+    prompt.py          prompt anterior, mantido como referência
+    prompt_v2.py       persona Clara, etapas da conversa e diretrizes
+    conversa.py        diagnóstico antes da proposta e revisão da resposta
     ferramentas.py     ferramentas e execução
     agente.py          laço modelo ↔ ferramentas com histórico
   negociacao/

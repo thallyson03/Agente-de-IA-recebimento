@@ -67,8 +67,11 @@ def test_ferramentas_exigem_identidade_e_proposta_valida():
         assert _rodar("verificar_identidade", {"cpf": "000"}, ctx)["ok"] is False
         assert _rodar("verificar_identidade", {"cpf": "123.456.789-09"}, ctx)["ok"] is True
         assert _rodar("consultar_dividas", {}, ctx)["ok"] is True
+        assert _rodar("simular_acordo", {"contrato": "CT-0001", "desconto_percentual": 10, "parcelas": 1}, ctx)["ok"] is False
+        assert _rodar("registrar_diagnostico", {"preferencia": "a_vista"}, ctx)["ok"] is True
         sim = _rodar("simular_acordo", {"contrato": "CT-0001", "desconto_percentual": 10, "parcelas": 1}, ctx)
         assert sim["ok"] and sim["valor_acordo"] == 1377.36
+        assert sim["texto_proposta"].startswith("pagamento único")
         assert _rodar("fechar_acordo", {"proposta_id": "inventada"}, ctx)["ok"] is False
         ac = _rodar("fechar_acordo", {"proposta_id": sim["proposta_id"]}, ctx)
         assert ac["ok"] and ac["acordo_id"].startswith("AC-")
@@ -85,6 +88,7 @@ def test_api_de_simulacao_nao_inventa_valor(monkeypatch):
         s.add(conv)
         ctx = ferramentas.Contexto(7, conv)
         consulta = _rodar("consultar_dividas", {}, ctx)
+        assert _rodar("registrar_diagnostico", {"preferencia": "a_vista"}, ctx)["ok"] is True
         sim = _rodar("simular_acordo", {
             "contrato": "CT-0001", "desconto_percentual": 25, "parcelas": 1,
         }, ctx)
@@ -94,7 +98,7 @@ def test_api_de_simulacao_nao_inventa_valor(monkeypatch):
 
 
 def test_diretrizes_sao_chunks_do_banco():
-    from app.agente.prompt import montar_prompt
+    from app.agente.prompt_v2 import montar_prompt_v2
     from app.diretrizes.consulta import consultar, fatiar, semear_se_vazio
 
     semear_se_vazio()
@@ -117,7 +121,7 @@ def test_diretrizes_sao_chunks_do_banco():
     assert fora["aviso"]
     assert "Marte" not in texto_fora
 
-    prompt = montar_prompt(consulta="meu advogado vai entrar em contato")
+    prompt = montar_prompt_v2(consulta="meu advogado vai entrar em contato")
     assert "[transbordo parte 1]" in prompt
     assert "advogado" in prompt
     assert "conhecimento próprio" in prompt

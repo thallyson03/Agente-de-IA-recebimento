@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     groq_base_url: str = "https://api.groq.com/openai/v1"
     # Free tier atual: openai/gpt-oss-120b | openai/gpt-oss-20b | qwen/qwen3.8-27b
     modelo: str = "openai/gpt-oss-120b"
+    modelo_temperatura: float = 0.7
     max_iteracoes_ferramentas: int = 6
     historico_max_mensagens: int = 40
 
