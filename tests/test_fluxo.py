@@ -327,6 +327,18 @@ def test_leitura_webhooks():
     assert ev[0].lead_id == 5 and ev[0].status_id == 77
 
 
+def test_leitura_mensagem_com_anexo():
+    m = ler_mensagem({"message[add][0][id]": "v1", "message[add][0][text]": "",
+                      "message[add][0][entity_id]": "10", "message[add][0][entity_type]": "lead",
+                      "message[add][0][type]": "incoming", "message[add][0][message_type]": "voice",
+                      "message[add][0][attachment][type]": "voice",
+                      "message[add][0][attachment][link]": "https://amojo.kommo.com/attachments/a/b/audio.ogg",
+                      "message[add][0][attachment][file_name]": "audio.ogg"})
+    assert m.texto == "" and m.tipo == "voice" and m.anexo_tipo == "voice"
+    assert m.anexo_link.endswith("audio.ogg") and m.anexo_nome == "audio.ogg"
+    assert "attachment.link" in m.campos and "message_type" in m.campos
+
+
 def test_endpoint_widget_responde_no_chat(monkeypatch):
     from app import main
     from app.agente import agente

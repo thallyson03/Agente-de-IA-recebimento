@@ -34,6 +34,7 @@ class DisparoRecusado(Exception):
 _agendados: dict[int, asyncio.Task] = {}
 _em_execucao: dict[int, float] = {}   # lead_id -> momento em que o bot de conversa foi disparado
 _template_em: dict[int, float] = {}   # não bloqueia a resposta se o cliente escrever
+_tarefas_midia: set[asyncio.Task] = set()
 
 
 # ---------- quem a IA atende ----------
@@ -83,9 +84,27 @@ async def sincronizar_lead_da_kommo(lead_id: int) -> bool:
 
 
 # ---------- mensagem recebida ----------
+async def _registrar_midia(m: MensagemRecebida) -> None:
+    """Só metadados: nunca o conteúdo, o link completo, nome ou telefone."""
+    extensao = m.anexo_nome.rsplit(".", 1)[-1].lower() if "." in m.anexo_nome else "-"
+    host = m.anexo_link.split("/")[2] if m.anexo_link.count("/") >= 2 else "-"
+    try:
+        acesso = await kommo.sondar_anexo(m.anexo_link) if m.anexo_link.startswith("http") else {}
+    except Exception as e:
+        acesso = {"erro": type(e).__name__}
+    log.info(
+        "mídia lead=%s origem=%s message_type=%s anexo_tipo=%s extensao=%s link_host=%s acesso=%s campos=%s",
+        m.lead_id, m.origem, m.tipo, m.anexo_tipo or "-", extensao, host, acesso or "-", m.campos,
+    )
+
+
 async def receber_mensagem(m: MensagemRecebida) -> None:
     if not m.entrada or not m.lead_id or not m.texto:
         log.info("mensagem ignorada (entrada=%s lead=%s texto=%s)", m.entrada, m.lead_id, bool(m.texto))
+        if m.entrada and (m.anexo_link or m.tipo != "text"):
+            tarefa = asyncio.create_task(_registrar_midia(m))
+            _tarefas_midia.add(tarefa)
+            tarefa.add_done_callback(_tarefas_midia.discard)
         return
     origens = lista(settings.kommo_origens_permitidas)
     if origens and m.origem not in origens:
