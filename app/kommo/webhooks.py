@@ -5,7 +5,7 @@ A Kommo envia x-www-form-urlencoded com chaves "achatadas", por exemplo:
     leads[status][0][id]=123
 ⚠️ Confira os nomes exatos no primeiro teste (registre o corpo bruto em log) e ajuste aqui.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 def _primeiro(form: dict, prefixo: str) -> dict[str, str]:
@@ -30,7 +30,6 @@ class MensagemRecebida:
     anexo_tipo: str = ""
     anexo_link: str = ""
     anexo_nome: str = ""
-    campos: list[str] = field(default_factory=list)
 
 
 def ler_mensagem(form: dict) -> MensagemRecebida | None:
@@ -58,7 +57,6 @@ def ler_mensagem(form: dict) -> MensagemRecebida | None:
         anexo_tipo=anexo.get("type", ""),
         anexo_link=anexo.get("link", ""),
         anexo_nome=anexo.get("file_name", ""),
-        campos=sorted(k[len(base):].replace("][", ".").rstrip("]") for k in form if k.startswith(base)),
     )
 
 

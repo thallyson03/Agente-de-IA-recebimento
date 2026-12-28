@@ -21,6 +21,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
 from app import db, orquestrador
+from app.agente.midia import SemLinksDeMidia
 from app.diretrizes.consulta import garantir_codigos_ausentes, semear_se_vazio
 from app.dividas import carteira
 from app.config import settings
@@ -28,6 +29,7 @@ from app.kommo.auth import token_valido
 from app.kommo.webhooks import ler_etapas, ler_mensagem
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").addFilter(SemLinksDeMidia())
 log = logging.getLogger("api")
 
 

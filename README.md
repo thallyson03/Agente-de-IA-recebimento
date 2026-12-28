@@ -11,6 +11,7 @@ Cliente (WhatsApp)
    ▼
 Kommo ──webhook "Mensagem recebida"──► POST /kommo/mensagem
    ▲                                     │  filtra canal, etapa e tag "atendimento-humano"
+   │                                     │  áudio → transcrição, imagem → descrição (Groq)
    │                                     │  agrupa mensagens seguidas (8 s)
    │◄──── POST /api/v2/salesbot/run ─────┘
    │
@@ -48,6 +49,7 @@ Kommo ──webhook "Lead adicionado / Mudança de etapa"──► POST /kommo/e
 |---|---|---|
 | Linguagem/API | Python 3.11+ e FastAPI | ecossistema de IA, assíncrono, simples de manter |
 | IA | Groq (OpenAI-compatível, free tier), com ferramentas | padrão `openai/gpt-oss-120b`; chave em `GROQ_API_KEY` |
+| Áudio e imagem | Whisper (`MODELO_TRANSCRICAO`) e modelo de visão (`MODELO_VISAO`) na Groq | o arquivo é lido em memória e descartado; links de anexo não vão para o log |
 | Banco | SQLite para começar, **Postgres** em produção | histórico, propostas e acordos com auditoria |
 | Fila/estado | em memória (1 processo) → **Redis** ao escalar | agrupamento de mensagens e controle de execução |
 | Hospedagem | qualquer servidor com HTTPS (Docker, Railway, Render, VPS) | a Kommo precisa alcançar os endpoints |
@@ -68,6 +70,7 @@ app/
     prompt.py          prompt anterior, mantido como referência
     prompt_v2.py       persona Clara, etapas da conversa e diretrizes
     conversa.py        diagnóstico antes da proposta e revisão da resposta
+    midia.py           áudio vira transcrição e imagem vira descrição
     ferramentas.py     ferramentas e execução
     agente.py          laço modelo ↔ ferramentas com histórico
   negociacao/

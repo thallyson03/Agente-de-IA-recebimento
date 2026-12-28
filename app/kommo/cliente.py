@@ -49,26 +49,6 @@ class Kommo:
                         telefones.append(str(item["value"]))
         return telefones
 
-    async def sondar_anexo(self, link: str) -> dict[str, str]:
-        """Testa se o link do anexo baixa sem token e com token, lendo só os cabeçalhos."""
-        host = httpx.URL(link).host
-        tentativas = {"sem_token": {}}
-        # O token só vai para domínios da própria Kommo.
-        if host == "kommo.com" or host.endswith(".kommo.com"):
-            tentativas["com_token"] = self.headers
-        saida: dict[str, str] = {}
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
-            for nome, headers in tentativas.items():
-                try:
-                    async with c.stream("GET", link, headers=headers) as r:
-                        saida[nome] = (
-                            f"{r.status_code} {r.headers.get('content-type', '?')} "
-                            f"{r.headers.get('content-length', '?')}B"
-                        )
-                except Exception as e:
-                    saida[nome] = f"erro {type(e).__name__}"
-        return saida
-
     # ---------- Salesbot ----------
     async def iniciar_salesbot(self, lead_id: int, bot_id: int | None = None) -> None:
         """Dispara um Salesbot no lead. Documentação: POST /api/v4/bots/{id}/run."""

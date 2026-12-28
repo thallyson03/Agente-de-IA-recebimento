@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # Free tier atual: openai/gpt-oss-120b | openai/gpt-oss-20b | qwen/qwen3.8-27b
     modelo: str = "openai/gpt-oss-120b"
     modelo_temperatura: float = 0.7
+    midia_habilitada: bool = True                     # transcreve áudio e descreve imagem
+    modelo_transcricao: str = "whisper-large-v3-turbo"
+    modelo_visao: str = "qwen/qwen3.8-27b"
     max_iteracoes_ferramentas: int = 6
     historico_max_mensagens: int = 40
 

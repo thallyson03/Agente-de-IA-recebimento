@@ -269,6 +269,37 @@ def test_webhook_grava_horario_da_mensagem_do_cliente(monkeypatch):
         assert int(momento.timestamp()) == 1700000000
 
 
+def test_audio_vira_mensagem_pendente(monkeypatch):
+    agendados = []
+    monkeypatch.setattr(orquestrador, "_agendar", agendados.append)
+
+    async def pode(m):
+        return True
+
+    async def para_texto(lead_id, tipo, anexo_tipo, link, nome):
+        return "[Áudio do cliente, transcrito] quero negociar"
+
+    monkeypatch.setattr(orquestrador, "_pode_atender", pode)
+    monkeypatch.setattr(orquestrador.midia, "para_texto", para_texto)
+    _lead(91)
+    from app.kommo.webhooks import MensagemRecebida
+    m = MensagemRecebida("id91", "", 91, "waba", True, "1700000000", tipo="voice", anexo_tipo="voice",
+                         anexo_link="https://amojo.kommo.com/attachments/a/b/file.ogg", anexo_nome="file.ogg")
+
+    async def cenario():
+        await orquestrador.receber_mensagem(m)
+        await asyncio.gather(*orquestrador._tarefas_midia)
+        await orquestrador.receber_mensagem(m)
+        await asyncio.gather(*orquestrador._tarefas_midia)
+
+    asyncio.run(cenario())
+    assert agendados == [91]
+    with db.Sessao() as s:
+        textos = s.scalars(orquestrador.select(db.MensagemPendente.texto)
+                           .where(db.MensagemPendente.lead_id == 91)).all()
+    assert textos == ["[Áudio do cliente, transcrito] quero negociar"]
+
+
 def test_responder_no_chat_envia_json_do_widget(monkeypatch):
     from app.kommo.cliente import Kommo
 
@@ -336,7 +367,55 @@ def test_leitura_mensagem_com_anexo():
                       "message[add][0][attachment][file_name]": "audio.ogg"})
     assert m.texto == "" and m.tipo == "voice" and m.anexo_tipo == "voice"
     assert m.anexo_link.endswith("audio.ogg") and m.anexo_nome == "audio.ogg"
-    assert "attachment.link" in m.campos and "message_type" in m.campos
+
+
+def test_midia_classifica_e_converte(monkeypatch):
+    from app.agente import midia
+
+    assert midia.classificar("voice", "voice", "file.ogg") == "audio"
+    assert midia.classificar("picture", "picture", "file.jpeg") == "imagem"
+    assert midia.classificar("file", "file", "foto.PNG") == "imagem"
+    assert midia.classificar("sticker", "sticker", "a.webp") == "ignorar"
+    assert midia.classificar("file", "file", "contrato.pdf") == "outro"
+
+    async def fake_baixar(link, limite):
+        return b"x" * 10, "image/jpeg", "file.m4a"
+
+    async def fake_transcrever(conteudo, nome):
+        return "consigo pagar 300 no dia 10"
+
+    async def fake_descrever(conteudo, tipo):
+        return "Comprovante de Pix de R$ 300,00."
+
+    monkeypatch.setattr(midia, "baixar", fake_baixar)
+    monkeypatch.setattr(midia, "transcrever", fake_transcrever)
+    monkeypatch.setattr(midia, "descrever_imagem", fake_descrever)
+    link = "https://amojo.kommo.com/attachments/a/b/file"
+    audio = asyncio.run(midia.para_texto(1, "voice", "voice", link + ".ogg", "file.ogg"))
+    assert audio == "[Áudio do cliente, transcrito] consigo pagar 300 no dia 10"
+    imagem = asyncio.run(midia.para_texto(1, "picture", "picture", link + ".jpeg", "file.jpeg"))
+    assert imagem.startswith("[Imagem enviada pelo cliente] Comprovante")
+    assert asyncio.run(midia.para_texto(1, "sticker", "sticker", link, "a.webp")) is None
+    assert "PDF" in asyncio.run(midia.para_texto(1, "file", "file", link + ".pdf", "contrato.pdf"))
+
+    async def falha(conteudo, nome):
+        raise RuntimeError("groq fora")
+
+    monkeypatch.setattr(midia, "transcrever", falha)
+    assert asyncio.run(midia.para_texto(1, "voice", "voice", link + ".ogg", "file.ogg")) == midia.AUDIO_FALHOU
+
+
+def test_filtro_esconde_links_de_midia():
+    import logging
+    from app.agente.midia import SemLinksDeMidia
+
+    def registro(msg):
+        return logging.LogRecord("httpx", logging.INFO, "", 0, msg, None, None)
+
+    filtro = SemLinksDeMidia()
+    assert not filtro.filter(registro("GET https://amojo.kommo.com/v2/x/attachments/y/file.ogg"))
+    assert not filtro.filter(registro("GET https://drive-c.kommo.com/download/a/b/file.m4a"))
+    assert filtro.filter(registro("GET https://gtcrm.kommo.com/api/v4/leads/1"))
 
 
 def test_endpoint_widget_responde_no_chat(monkeypatch):

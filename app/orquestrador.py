@@ -6,13 +6,14 @@ Para escalar, mova `_agendados` e `_em_execucao` para o Redis.
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app import db
-from app.agente import agente
+from app.agente import agente, midia
 from app.config import lista, settings
 from app.diretrizes.consulta import texto_vigente
 from app.dividas import repositorio
@@ -84,32 +85,43 @@ async def sincronizar_lead_da_kommo(lead_id: int) -> bool:
 
 
 # ---------- mensagem recebida ----------
-async def _registrar_midia(m: MensagemRecebida) -> None:
-    """Só metadados: nunca o conteúdo, o link completo, nome ou telefone."""
-    extensao = m.anexo_nome.rsplit(".", 1)[-1].lower() if "." in m.anexo_nome else "-"
-    host = m.anexo_link.split("/")[2] if m.anexo_link.count("/") >= 2 else "-"
-    try:
-        acesso = await kommo.sondar_anexo(m.anexo_link) if m.anexo_link.startswith("http") else {}
-    except Exception as e:
-        acesso = {"erro": type(e).__name__}
-    log.info(
-        "mídia lead=%s origem=%s message_type=%s anexo_tipo=%s extensao=%s link_host=%s acesso=%s campos=%s",
-        m.lead_id, m.origem, m.tipo, m.anexo_tipo or "-", extensao, host, acesso or "-", m.campos,
-    )
-
-
 async def receber_mensagem(m: MensagemRecebida) -> None:
-    if not m.entrada or not m.lead_id or not m.texto:
+    tem_midia = bool(m.anexo_link) or m.tipo != "text"
+    if not m.entrada or not m.lead_id or not (m.texto or tem_midia):
         log.info("mensagem ignorada (entrada=%s lead=%s texto=%s)", m.entrada, m.lead_id, bool(m.texto))
-        if m.entrada and (m.anexo_link or m.tipo != "text"):
-            tarefa = asyncio.create_task(_registrar_midia(m))
-            _tarefas_midia.add(tarefa)
-            tarefa.add_done_callback(_tarefas_midia.discard)
         return
+    if m.texto:
+        if await _pode_atender(m):
+            _enfileirar(m)
+        return
+    # Transcrever ou descrever leva alguns segundos; o webhook responde já.
+    tarefa = asyncio.create_task(_receber_midia(m))
+    _tarefas_midia.add(tarefa)
+    tarefa.add_done_callback(_tarefas_midia.discard)
+
+
+async def _receber_midia(m: MensagemRecebida) -> None:
+    try:
+        with db.Sessao() as s:
+            if s.scalar(select(db.MensagemPendente.id).where(db.MensagemPendente.msg_id == m.msg_id)):
+                log.info("lead %s: webhook de mensagem repetido (%s)", m.lead_id, m.msg_id)
+                return
+        if not await _pode_atender(m):
+            return
+        texto = await midia.para_texto(m.lead_id, m.tipo, m.anexo_tipo, m.anexo_link, m.anexo_nome)
+        if texto is None:
+            log.info("lead %s: mídia %s ignorada", m.lead_id, m.anexo_tipo or m.tipo)
+            return
+        _enfileirar(replace(m, texto=texto))
+    except Exception:
+        log.exception("lead %s: falha ao receber mídia", m.lead_id)
+
+
+async def _pode_atender(m: MensagemRecebida) -> bool:
     origens = lista(settings.kommo_origens_permitidas)
     if origens and m.origem not in origens:
         log.info("lead %s: origem %r fora das permitidas", m.lead_id, m.origem)
-        return
+        return False
     # Sempre sincroniza: o registro local pode estar desatualizado após mudar ETAPAS_IA.
     if not await sincronizar_lead_da_kommo(m.lead_id):
         log.warning(
@@ -117,10 +129,14 @@ async def receber_mensagem(m: MensagemRecebida) -> None:
             "(confira ETAPAS_IA; inclua o status_id da coluna atual)",
             m.lead_id,
         )
-        return
+        return False
     if not await repositorio.vincular_lead(m.lead_id):
         log.warning("lead %s: fora da carteira de cobrança (telefone não encontrado na base)", m.lead_id)
-        return
+        return False
+    return True
+
+
+def _enfileirar(m: MensagemRecebida) -> None:
     _marcar_entrada(m)
     with db.Sessao() as s:
         try:
