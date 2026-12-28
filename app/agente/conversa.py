@@ -19,6 +19,10 @@ FERRAMENTA_DIAGNOSTICO = {
             "preferencia": {"type": "string", "enum": ["a_vista", "parcelado", "nao_informou"]},
             "valor_mensal_possivel": {"type": "number", "description": "quanto cabe por mês, se o cliente disse"},
             "dia_pagamento": {"type": "integer", "description": "dia do mês em que tem dinheiro, se disse"},
+            "cliente_nao_sabe_valor": {
+                "type": "boolean",
+                "description": "true quando o cliente disse que não sabe quanto conseguiria pagar por mês",
+            },
             "cliente_pediu_proposta_direto": {
                 "type": "boolean",
                 "description": "true só se o cliente pediu explicitamente para ver a proposta sem responder perguntas",
@@ -33,14 +37,13 @@ def diagnostico_suficiente(d: dict | None) -> tuple[bool, str]:
     """A proposta só é liberada se o cliente contou o suficiente para ela caber no bolso dele."""
     if not d:
         return False, "Antes de propor, entenda a situação do cliente e use registrar_diagnostico."
-    if d.get("cliente_pediu_proposta_direto"):
+    # Uma informação útil já basta. O diagnóstico não é um questionário.
+    if (d.get("motivo_atraso") or d.get("dia_pagamento") or d.get("cliente_pediu_proposta_direto")
+            or d.get("preferencia") == "a_vista" or d.get("valor_mensal_possivel")
+            or d.get("cliente_nao_sabe_valor")):
         return True, ""
-    if d.get("preferencia") == "a_vista":
-        return True, ""
-    if d.get("valor_mensal_possivel"):
-        return True, ""
-    return False, ("Ainda falta saber quanto cabe no orçamento do cliente por mês (ou se ele prefere "
-                   "quitar à vista). Pergunte isso antes de propor.")
+    return False, ("Ainda falta entender um pouco a situação: o que aconteceu, quanto cabe por mês, "
+                   "o dia em que costuma ter dinheiro, ou se prefere pagar à vista.")
 
 
 def guardar_simulacao(estado_conversa: dict) -> dict | None:

@@ -46,8 +46,8 @@ DOCUMENTOS_INICIAIS = [
         "texto": (
             "Transfira para um atendente com a ferramenta transferir_para_humano quando: o cliente "
             "pedir; contestar a dívida ou disser que já pagou; mencionar advogado, Procon ou "
-            "reclamação; relatar situação delicada (doença, desemprego grave, falecimento); ou a "
-            "negociação travar fora dos limites."
+            "reclamação; relatar luto, falecimento ou desemprego grave; ou a negociação travar "
+            "fora dos limites. Se o cliente relatar doença, acolha e siga o atendimento."
         ),
     },
     {
@@ -164,6 +164,41 @@ def semear_se_vazio() -> int:
                 criados += 1
         s.commit()
         return criados
+
+
+TEXTO_TRANSBORDO_ANTERIOR = (
+    "Transfira para um atendente com a ferramenta transferir_para_humano quando: o cliente "
+    "pedir; contestar a dívida ou disser que já pagou; mencionar advogado, Procon ou "
+    "reclamação; relatar situação delicada (doença, desemprego grave, falecimento); ou a "
+    "negociação travar fora dos limites."
+)
+
+
+def atualizar_transbordo_se_original() -> bool:
+    """Troca o texto inicial de transbordo pela versão em que doença segue no atendimento.
+    Se a área de cobrança já editou o trecho, não mexe."""
+    novo = next(d["texto"] for d in DOCUMENTOS_INICIAIS if d["codigo"] == "transbordo")
+    if texto_vigente("transbordo") != TEXTO_TRANSBORDO_ANTERIOR:
+        return False
+    with db.Sessao() as s:
+        rows = list(s.scalars(select(db.ChunkDiretriz).where(db.ChunkDiretriz.codigo == "transbordo")))
+        partes = fatiar(novo)
+        for row in rows:
+            s.delete(row)
+        s.flush()
+        modelo = rows[0]
+        for parte, texto in enumerate(partes, start=1):
+            s.add(db.ChunkDiretriz(
+                codigo="transbordo",
+                parte=parte,
+                titulo=modelo.titulo,
+                texto=texto,
+                temas=list(modelo.temas or []),
+                fixo=modelo.fixo,
+                vigente=True,
+            ))
+        s.commit()
+    return True
 
 
 def garantir_codigos_ausentes() -> int:

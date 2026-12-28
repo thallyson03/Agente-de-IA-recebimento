@@ -36,8 +36,9 @@ Kommo ──webhook "Lead adicionado / Mudança de etapa"──► POST /kommo/e
    `app/negociacao/regras.py`. A IA só apresenta propostas devolvidas pela ferramenta, e só fecha
    acordo com um `proposta_id` gerado por ela, então não há como fechar valor inventado.
 2. **Identidade antes da dívida.** Nenhum dado é revelado antes de confirmar o CPF.
-3. **Transbordo claro.** Contestação, pedido de humano, Procon/advogado, situação delicada ou erro
+3. **Transbordo claro.** Contestação, pedido de humano, Procon/advogado, luto ou desemprego grave, ou erro
    geram a tag `atendimento-humano`, uma nota e uma tarefa, e a IA para de responder aquele lead.
+   Quando o cliente conta que está doente, a Clara acolhe e segue o atendimento.
 4. **O funil manda.** A IA atende só os leads nas colunas configuradas. A coluna muda pelo
    estado comprovado da conversa; a IA só registra sinais. Para tirar um lead da IA,
    mova-o de coluna ou coloque a tag.
@@ -68,7 +69,8 @@ app/
     auth.py            validação do JWT do widget
   agente/
     prompt.py          prompt anterior, mantido como referência
-    prompt_v2.py       persona Clara, etapas da conversa e diretrizes
+    prompt_v2.py       prompt anterior, mantido como referência
+    prompt_v3.py       persona Clara, conversa sem roteiro e diretrizes
     conversa.py        diagnóstico antes da proposta e revisão da resposta
     midia.py           áudio vira transcrição e imagem vira descrição
     ferramentas.py     ferramentas e execução

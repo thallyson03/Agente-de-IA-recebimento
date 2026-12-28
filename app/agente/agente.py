@@ -4,6 +4,7 @@ Usa a API da Groq no formato OpenAI Chat Completions.
 Os modelos gpt-oss (harmony) exigem `name` em toda mensagem role=tool.
 """
 import json
+import logging
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -12,12 +13,14 @@ from openai import AsyncOpenAI
 from app import db
 from app.agente import conversa as conversa_mod
 from app.agente.ferramentas import FERRAMENTAS, Contexto, executar
-from app.agente.prompt_v2 import montar_prompt_v2
+from app.agente.prompt_v3 import VERSAO, montar_prompt_v3
 from app.config import settings
 from app.dividas import carteira
 from app.funil import config as funil_config
 from app.funil import estado as estado_funil
 from app.funil import maquina, sinais
+
+log = logging.getLogger("agente")
 
 cliente_ia = AsyncOpenAI(
     api_key=settings.groq_api_key or "ausente",
@@ -187,11 +190,11 @@ def _etapa_funil(lead_id: int) -> str | None:
 
 
 def _prompt_atual(lead_id: int, ctx: Contexto, consulta: str) -> str:
-    return montar_prompt_v2(
+    return montar_prompt_v3(
         nome_cliente=_nome_cliente(lead_id),
-        etapa=_etapa_funil(lead_id),
-        diagnostico=ctx.diagnostico,
         identidade_confirmada=bool(ctx.conversa.identidade_verificada),
+        diagnostico=ctx.diagnostico,
+        etapa=_etapa_funil(lead_id),
         consulta=consulta,
     )
 
@@ -218,6 +221,7 @@ async def responder(lead_id: int, mensagens: list[str]) -> Resposta:
             if sinal:
                 maquina.aplicar_sinal(estado, sinal, texto)
         ctx = Contexto(lead_id, conv, falas, estado)
+        log.info("lead %s: prompt=%s", lead_id, VERSAO)
         prompt = _prompt_atual(lead_id, ctx, texto_cliente)
 
         texto_final = ""

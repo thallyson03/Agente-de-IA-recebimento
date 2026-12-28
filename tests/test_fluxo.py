@@ -98,7 +98,7 @@ def test_api_de_simulacao_nao_inventa_valor(monkeypatch):
 
 
 def test_diretrizes_sao_chunks_do_banco():
-    from app.agente.prompt_v2 import montar_prompt_v2
+    from app.agente.prompt_v3 import montar_prompt_v3
     from app.diretrizes.consulta import consultar, fatiar, semear_se_vazio
 
     semear_se_vazio()
@@ -121,7 +121,7 @@ def test_diretrizes_sao_chunks_do_banco():
     assert fora["aviso"]
     assert "Marte" not in texto_fora
 
-    prompt = montar_prompt_v2(consulta="meu advogado vai entrar em contato")
+    prompt = montar_prompt_v3(consulta="meu advogado vai entrar em contato")
     assert "[transbordo parte 1]" in prompt
     assert "advogado" in prompt
     assert "conhecimento próprio" in prompt

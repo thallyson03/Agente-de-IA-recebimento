@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 
 from app import db, orquestrador
 from app.agente.midia import SemLinksDeMidia
-from app.diretrizes.consulta import garantir_codigos_ausentes, semear_se_vazio
+from app.diretrizes.consulta import atualizar_transbordo_se_original, garantir_codigos_ausentes, semear_se_vazio
 from app.dividas import carteira
 from app.config import settings
 from app.kommo.auth import token_valido
@@ -38,6 +38,8 @@ async def ciclo_de_vida(_app: FastAPI):
     db.criar_tabelas()
     semear_se_vazio()
     garantir_codigos_ausentes()
+    if atualizar_transbordo_se_original():
+        log.info("diretriz de transbordo atualizada: doença segue no atendimento")
     log.info("disparo %s", "habilitado" if settings.disparo_token else "desabilitado: DISPARO_TOKEN vazio")
     yield
 
